@@ -54,3 +54,11 @@
   exprimer `medium` sur `none/high` (l'unique niveau non-nul serait une
   escalade). Une activation future ne peut venir que d'un effort configuré
   `high` ou `none` explicitement.
+- Ajout live 2026-12-23 : `mistral-5-flash`, `mistral-5-0-flash`,
+  `mistral-5-nano` et `mistral-5-0-nano` acceptent exactement
+  `low`/`high`/`max` (même vocabulaire que GLM-5.3) ; `none`/`minimal`/
+  `medium`/`xhigh` renvoient 400 avec l'ensemble listé dans le corps.
+  Raisonnement toujours actif, `none` ne peut pas le désactiver. Le clamp
+  ramène `medium`/`minimal` → `low` et `xhigh`/`ultra` → `max`. Vérifié par
+  appels d'acceptation réels sur les 4 IDs (16 requêtes, HTTP 200, présence
+  de `reasoning_tokens` dans l'usage).

@@ -111,6 +111,38 @@ class ReasoningExtrasTests(unittest.TestCase):
                 self.assertEqual(profile.build_api_kwargs_extras(
                     reasoning_config={'enabled': True, 'effort': 'medium'}, model=model), ({}, {}))
 
+    def test_mistral5_flash_nano_accept_low_high_max_verbatim(self):
+        """Relay-verified 2026-12-23: mistral-5-flash/-0-flash/-nano/-0-nano take low/high/max."""
+        for model in ('mistral-5-flash', 'mistral-5-0-flash',
+                      'mistral-5-nano', 'mistral-5-0-nano'):
+            for effort in ('low', 'high', 'max'):
+                with self.subTest(model=model, effort=effort):
+                    _, top_level = profile.build_api_kwargs_extras(
+                        reasoning_config={'enabled': True, 'effort': effort}, model=model)
+                    self.assertEqual(top_level, {'reasoning_effort': effort})
+
+    def test_mistral5_clamps_unsupported_levels(self):
+        # medium -> low (nearest weaker), xhigh -> max (top-tier mapping),
+        # minimal -> low, none emits nothing (400 on this wire).
+        cases = [('medium', 'low'), ('xhigh', 'max'), ('minimal', 'low'),
+                 ('ultra', 'max'), ('none', None)]
+        for requested, expected in cases:
+            with self.subTest(requested=requested):
+                _, top_level = profile.build_api_kwargs_extras(
+                    reasoning_config={'enabled': True, 'effort': requested},
+                    model='mistral-5-flash')
+                if expected is None:
+                    self.assertEqual(top_level, {})
+                else:
+                    self.assertEqual(top_level, {'reasoning_effort': expected})
+
+    def test_mistral5_disabled_or_unset_emits_nothing(self):
+        for config in ({'enabled': False, 'effort': 'high'}, None,
+                       {'enabled': True, 'effort': ''}):
+            with self.subTest(config=config):
+                self.assertEqual(profile.build_api_kwargs_extras(
+                    reasoning_config=config, model='mistral-5-flash'), ({}, {}))
+
 
 class ReasoningWireTests(unittest.TestCase):
     """The full request path: transport kwargs and the guarded client's wire body."""

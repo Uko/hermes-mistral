@@ -34,6 +34,13 @@ _GLM_XHIGH_TO_MAX = {'xhigh': 'max'}  # vendor top-tier mapping, mirrors GLM53_O
 # on a none/high wire without escalating to 'high' (see MAINTENANCE.md).
 _VIBE_LARGE4_EFFORTS = ('low', 'medium', 'high')
 _VIBE_LARGE4_TOKENS = ('mistral-large-4',)  # also matches mistral-large-4-0
+# Live-verified on the relay 2026-12-23: mistral-5-flash, mistral-5-0-flash,
+# mistral-5-nano and mistral-5-0-nano accept exactly low/high/max (same
+# vocabulary as GLM-5.3). none/minimal/medium/xhigh 400 with the supported
+# set listed in the body. Always-on reasoning; 'none' cannot disable it.
+_VIBE_MISTRAL5_EFFORTS = ('low', 'high', 'max')
+_VIBE_MISTRAL5_TOKENS = ('mistral-5-flash', 'mistral-5-0-flash',
+                         'mistral-5-nano', 'mistral-5-0-nano')
 
 
 def _relay_effort_set(model):
@@ -55,6 +62,8 @@ def _relay_effort_set(model):
         return _VIBE_GLM_EFFORTS
     if any(token in name for token in _VIBE_LARGE4_TOKENS):
         return _VIBE_LARGE4_EFFORTS
+    if any(token in name for token in _VIBE_MISTRAL5_TOKENS):
+        return _VIBE_MISTRAL5_EFFORTS
     return None
 
 

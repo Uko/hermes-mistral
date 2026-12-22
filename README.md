@@ -68,10 +68,12 @@ Les sections suivantes détaillent chaque étape et les options.
   (`zai-glm-5-3`/`zai-glm-5`/`zai-glm-latest` : `low`/`high`/`max` ;
   `zai-glm-5-2` : `low`/`medium`/`high`/`max`, live 2026-10-03 ;
   `mistral-large-4`/`mistral-large-4-0` : `low`/`medium`/`high`, live
-  2026-11-10). L'effort configuré dans Hermes (`agent.reasoning_effort`,
-  ex. `medium`) est ramené au niveau supporté le plus proche sans jamais
-  escalader ; tout autre modèle garde l'effort par défaut du relay
-  (fail-closed) ;
+  2026-11-10 ;
+  `mistral-5-flash`/`mistral-5-0-flash`/`mistral-5-nano`/`mistral-5-0-nano` :
+  `low`/`high`/`max`, live 2026-12-23). L'effort configuré dans Hermes
+  (`agent.reasoning_effort`, ex. `medium`) est ramené au niveau supporté le
+  plus proche sans jamais escalader ; tout autre modèle garde l'effort par
+  défaut du relay (fail-closed) ;
 - aucune utilisation de `MISTRAL_API_KEY` et aucune substitution interne de
   modèle.
 
