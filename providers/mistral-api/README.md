@@ -22,8 +22,8 @@ Choisissez votre système pour l'installation, puis suivez la connexion commune.
 ### macOS / Linux (et WSL2)
 
 ```sh
-git clone https://github.com/nebneo/hermes-mistral-vibe.git
-cd hermes-mistral-vibe
+git clone https://github.com/Uko/hermes-mistral.git
+cd hermes-mistral/providers/mistral-api
 python3 install.py --home "${HERMES_HOME:-$HOME/.hermes}"
 ```
 
@@ -32,8 +32,8 @@ python3 install.py --home "${HERMES_HOME:-$HOME/.hermes}"
 L'installation Hermes vit dans `%LOCALAPPDATA%\hermes`, pas dans `~/.hermes` :
 
 ```powershell
-git clone https://github.com/nebneo/hermes-mistral-vibe.git
-cd hermes-mistral-vibe
+git clone https://github.com/Uko/hermes-mistral.git
+cd hermes-mistral/providers/mistral-api
 python install.py --home "$env:LOCALAPPDATA\hermes"
 ```
 
@@ -95,8 +95,8 @@ commande ci-dessous utilise `~/.hermes` par défaut et respecte `HERMES_HOME`
 s’il est déjà défini :
 
 ```sh
-git clone https://github.com/nebneo/hermes-mistral-vibe.git
-cd hermes-mistral-vibe
+git clone https://github.com/Uko/hermes-mistral.git
+cd hermes-mistral/providers/mistral-api
 python3 install.py --home "${HERMES_HOME:-$HOME/.hermes}"
 ```
 
@@ -167,6 +167,13 @@ La sélection du fournisseur/modèle reste une action volontaire de l’utilisat
 par exemple via `hermes model`. Ce dépôt et son installateur ne modifient pas
 `config.yaml`.
 
+## Suivi de l’usage
+
+La commande `/usage` affiche le budget mensuel Vibe et le budget API (pourcentage
+utilisé et date de réinitialisation), lus via `GET https://api.mistral.ai/v1/billing/budget`
+avec la clé Vibe. Lecture seule, aucun token consommé. Les points de terminaison de la
+console (`billing.vibeUsage`) ne sont pas utilisés : ils exigent une session de navigateur.
+
 ## Tests hors ligne
 
 ```sh
@@ -219,4 +226,4 @@ les moyens fournis par Mistral pour toute révocation distante. La commande
 
 ## Licence
 
-MIT — voir [LICENSE](LICENSE).
+MIT — voir [LICENSE](../../LICENSE).
