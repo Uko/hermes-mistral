@@ -1,0 +1,4 @@
+name: mistral-vibe-bridge
+kind: model-provider
+version: 0.1.0
+description: Mistral Vibe client with Hermes-owned structured tools

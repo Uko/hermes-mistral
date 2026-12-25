@@ -1,0 +1,92 @@
+"""Turn-scoped Hermes completion client; tool execution remains in Hermes."""
+from contextlib import ExitStack
+import copy
+import inspect
+import threading
+from types import SimpleNamespace
+from vibe_bridge.lazy_driver import LazyContextDriver
+from vibe_bridge.policy import checked_policy, UnsupportedVibe
+from vibe_bridge.timeout_policy import TurnTimeouts
+
+
+def normalize_tools(tools):
+    if tools is None:
+        return []
+    if not isinstance(tools,list):
+        raise ValueError('tool definitions must be a list')
+    normalized=[]
+    for entry in tools:
+        if not isinstance(entry,dict) or entry.get('type')!='function' or not isinstance(entry.get('function'),dict):
+            raise ValueError('unsupported Hermes tool definition')
+        function=entry['function']
+        name=function.get('name')
+        description=function.get('description','')
+        parameters=function.get('parameters',{'type':'object','properties':{}})
+        if not isinstance(description,str) or not isinstance(parameters,dict) or parameters.get('type')!='object':
+            raise ValueError('unsupported function schema')
+        normalized.append({'name':name,'description':description,'inputSchema':copy.deepcopy(parameters)})
+    try:
+        checked_policy('3.2.7',bridge_tools=[entry['name'] for entry in normalized])
+    except UnsupportedVibe as exc:
+        raise ValueError('invalid or ambiguous Hermes tool names') from exc
+    return normalized
+
+
+def normalize_timeouts(timeouts):
+    return timeouts if timeouts is not None else TurnTimeouts()
+
+
+def supports_keyword(factory, name):
+    """Inspect the call contract without executing or masking factory errors."""
+    try:
+        parameters = inspect.signature(factory).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+               or parameter.name == name and parameter.kind in (
+                   inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+               for parameter in parameters)
+
+
+class ProviderTurn:
+    HERMES_SKIP_TRANSPORT_WRAP = True
+    HERMES_SKIP_ASYNC_WRAP = True
+    def __init__(self, agent, *, services_factory, timeouts=None):
+        self.agent=agent
+        self.services_factory=services_factory
+        self._timeouts=normalize_timeouts(timeouts)
+        self.chat=SimpleNamespace(completions=SimpleNamespace(create=self.create))
+        self._stack=ExitStack()
+        self._driver=None
+        self._tools=None
+        self._create_lock=threading.Lock()
+        self._closed=False
+    def create(self, **kwargs):
+        if not self._create_lock.acquire(blocking=False):
+            raise RuntimeError('concurrent completion on one turn')
+        try:
+            if self._closed:
+                raise RuntimeError('provider turn is closed')
+            tools=normalize_tools(kwargs.get('tools'))
+            if self._driver is not None and tools != self._tools:
+                raise ValueError('tools changed during the active Vibe turn')
+            if self._driver is None:
+                if supports_keyword(self.services_factory, 'timeouts'):
+                    services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
+                else:
+                    services=self._stack.enter_context(self.services_factory(tools))
+                self._tools=tools
+                self._driver=LazyContextDriver(services.broker,services.session_factory,
+                    interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
+            return self._driver.create(**kwargs)
+        finally:
+            self._create_lock.release()
+    def close(self):
+        """Hermes per-request cleanup must not close the turn's parked tool."""
+    def shutdown(self):
+        if not self._closed:
+            self._closed=True
+            try:
+                if self._driver is not None: self._driver.shutdown()
+            finally:
+                self._stack.close()

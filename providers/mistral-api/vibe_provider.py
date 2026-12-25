@@ -11,6 +11,15 @@ UA = 'hermes-mistral-vibe/1.0'
 CONSOLE = 'https://console.mistral.ai'
 _CATALOG_TTL = 3600
 _catalog_cache = {}
+_context_catalog_cache = {}
+
+# Live-verified on all 40 chat-model IDs on 2026-12-21. These exact IDs
+# reject non-default explicit temperatures because reasoning_effort manages them;
+# temperature=1.0 and omission both succeed. Other tested models accept 0.1.
+_SERVER_MANAGED_TEMPERATURE_MODELS = frozenset({
+    'mistral-5-flash', 'mistral-5-0-flash',
+    'mistral-5-nano', 'mistral-5-0-nano',
+})
 
 # Reasoning vocabularies live-verified on the relay (2026-10-03): the top-level
 # ``reasoning_effort`` field is validated per model — HTTP 400 code 3051 lists
@@ -199,6 +208,19 @@ def auth_handler(action, args):
     return False
 
 
+def _is_server_managed_temperature_rejection(error):
+    from openai import BadRequestError
+    if not isinstance(error, BadRequestError):
+        return False
+    body = getattr(error, 'body', None)
+    detail = body.get('error') if isinstance(body, dict) and isinstance(body.get('error'), dict) else body
+    if not isinstance(detail, dict):
+        return False
+    error_type = detail.get('type') or error.type
+    return (error_type == 'invalid_request_invalid_args'
+            and 'temperature is controlled by reasoning_effort' in str(detail.get('message', '')))
+
+
 class GuardedClient:
     """Validation is deferred: Hermes swallows create_client hook exceptions."""
     # Preserve this guard instead of rebuilding an unguarded AsyncOpenAI client.
@@ -207,7 +229,10 @@ class GuardedClient:
     def __init__(self, **kwargs):
         from types import SimpleNamespace
         self.kwargs = kwargs
+        self.base_url = str(kwargs.get('base_url') or BASE)
+        self.api_key = kwargs.get('api_key') or ''
         self.chat = SimpleNamespace(completions=self)
+        self._server_managed_temperature = set()
 
     def create(self, **kwargs):
         import asyncio
@@ -253,11 +278,17 @@ class GuardedClient:
         if not key:
             raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-vibe')
         requested_model = kwargs.get('model')
+        key_fingerprint = _key_fingerprint(key)
+        temperature_scope = (requested_model, key_fingerprint)
+        temperature = kwargs.get('temperature')
+        if ((requested_model in _SERVER_MANAGED_TEMPERATURE_MODELS
+                and temperature is not None and temperature != 1.0)
+                or temperature_scope in self._server_managed_temperature):
+            kwargs.pop('temperature', None)
         if requested_model != MODEL:
             catalog = profile.fetch_models(base_url=BASE)
             if not catalog or requested_model not in catalog:
                 raise RuntimeError('Model is not in the current dedicated key catalog')
-        key_fingerprint = _key_fingerprint(key)
         if getattr(self, '_client_key_fingerprint', None) != key_fingerprint:
             if hasattr(self, '_client'):
                 self._client.close()
@@ -266,7 +297,15 @@ class GuardedClient:
                 http_client=httpx.Client(transport=httpx.HTTPTransport(),
                     follow_redirects=False, trust_env=False, timeout=60))
             self._client_key_fingerprint = key_fingerprint
-        return self._client.chat.completions.create(**kwargs)
+        try:
+            return self._client.chat.completions.create(**kwargs)
+        except Exception as error:
+            if 'temperature' not in kwargs or not _is_server_managed_temperature_rejection(error):
+                raise
+            retry = dict(kwargs)
+            retry.pop('temperature')
+            self._server_managed_temperature.add(temperature_scope)
+            return self._client.chat.completions.create(**retry)
 
     def close(self):
         if hasattr(self, '_client'):
@@ -275,6 +314,38 @@ class GuardedClient:
 
 
 class VibeProfile(ProviderProfile):
+    def get_model_context_length(self, model):
+        """Use the Vibe account's model catalogue, not a generic model guess."""
+        import httpx
+        import time
+        key = dedicated_key()
+        if not key or not isinstance(model, str):
+            return None
+        scope = _catalog_scope(key)
+        cached = _context_catalog_cache.get(scope)
+        if cached and time.monotonic() - cached[0] < _CATALOG_TTL:
+            return cached[1].get(model)
+        try:
+            with httpx.Client(transport=httpx.HTTPTransport(), follow_redirects=False,
+                    trust_env=False, timeout=8, headers={'Authorization':'Bearer ' + key,
+                    'Accept':'application/json', 'User-Agent':UA}) as http:
+                response = http.get(BASE + '/models')
+                response.raise_for_status()
+                data = response.json()
+            items = data.get('data') if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                return None
+            lengths = {item['id']: item['max_context_length'] for item in items
+                       if isinstance(item, dict) and isinstance(item.get('id'), str)
+                       and type(item.get('max_context_length')) is int
+                       and item['max_context_length'] > 0}
+            if not lengths:
+                return None
+            _context_catalog_cache[scope] = (time.monotonic(), lengths)
+            return lengths.get(model)
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
     def build_api_kwargs_extras(self, *, reasoning_config=None, model=None, **context):
         """Translate Hermes reasoning config to the relay's top-level ``reasoning_effort``.
 
@@ -335,8 +406,62 @@ class VibeProfile(ProviderProfile):
         except (httpx.HTTPError, ValueError, TypeError):
             return None
 
+    def fetch_account_usage(self, *, base_url=None, api_key=None):
+        # Read-only, spends no tokens. Stay on /v1/billing/budget: the console
+        # billing.vibeUsage and admin.mistral.ai endpoints need a browser session
+        # cookie and reject API keys with 401.
+        import httpx
+        from agent.account_usage import AccountUsageSnapshot
+        from datetime import datetime, UTC
+        if str(base_url or BASE).rstrip('/') != BASE:
+            return None
+        # Never attribute the inference credential's usage to a different account.
+        key = dedicated_key()
+        if not key or (api_key and api_key != key):
+            return None
+        with httpx.Client(transport=httpx.HTTPTransport(), follow_redirects=False,
+                trust_env=False, timeout=8, headers={'Authorization':'Bearer ' + key,
+                'Accept':'application/json', 'User-Agent':UA}) as http:
+            response = http.get(BASE + '/billing/budget')
+            response.raise_for_status()
+            windows = _budget_windows(response.json())
+        if not windows:
+            return None
+        return AccountUsageSnapshot(provider=SLUG, source='mistral-billing-budget',
+            fetched_at=datetime.now(UTC), title='Mistral Vibe usage', windows=tuple(windows))
+
     def create_client(self, **kwargs):
         return GuardedClient(**kwargs)
+
+
+def _budget_windows(data):
+    """Map billing/budget JSON to usage windows; malformed budgets are skipped."""
+    from datetime import datetime
+    import math
+    from agent.account_usage import AccountUsageWindow
+    windows = []
+    for label, field in (('Vibe monthly', 'vibe_budget'), ('API monthly', 'api_budget')):
+        budget = data.get(field) if isinstance(data, dict) else None
+        if not isinstance(budget, dict):
+            continue
+        percent = budget.get('usage_percentage')
+        initial = budget.get('initial_budget')
+        try:
+            if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not math.isfinite(percent) or percent < 0:
+                continue
+            if initial is not None and (isinstance(initial, bool) or not isinstance(initial, (int, float)) or not math.isfinite(initial) or initial <= 0):
+                continue
+        except OverflowError:
+            continue
+        reset = str(budget.get('reset_at') or '').replace('Z', '+00:00')
+        try:
+            reset_at = datetime.fromisoformat(reset) if reset else None
+            if reset_at is not None and reset_at.utcoffset() is None:
+                continue
+        except ValueError:
+            continue
+        windows.append(AccountUsageWindow(label=label, used_percent=float(percent), reset_at=reset_at))
+    return windows
 
 
 profile = VibeProfile(
