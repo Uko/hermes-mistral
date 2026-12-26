@@ -380,6 +380,13 @@ class GuardedClient:
         key = dedicated_key()
         if not key:
             raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-api')
+        # Hermes owns prefix, tool and logical session identity. Namespace its
+        # opaque key per profile at dispatch, including for shared API accounts.
+        cache_key = kwargs.get('prompt_cache_key')
+        if isinstance(cache_key, str) and cache_key:
+            from hermes_constants import get_hermes_home
+            home = get_hermes_home().resolve()
+            kwargs['prompt_cache_key'] = 'pck_' + _key_fingerprint(f'{SLUG}\0{home}\0{cache_key}')
         requested_model = kwargs.get('model')
         key_fingerprint = _key_fingerprint(key)
         temperature_scope = (requested_model, key_fingerprint)
@@ -524,6 +531,7 @@ def _metadata_fields():
               'zai-glm-5', 'zai-glm-latest', 'zai-glm-5-2', *_VIBE_MISTRAL5_TOKENS,
               *_HIGH_ONLY_IDS, *_DEEPSEEK_IDS)
     metadata = {
+        'supports_prompt_cache_key': True,
         'metadata_hostnames': ('api.mistral.ai',),
         'model_capabilities': {model: {'supports_reasoning': True} for model in models},
         'setup_reasoning_efforts': _relay_effort_set,

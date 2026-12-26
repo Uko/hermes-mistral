@@ -199,6 +199,11 @@ garde-fous de requête. Aucun compte ni secret réel n’est requis.
 - Le client accepte seulement `mistral-vibe-cli-latest` ou un modèle chat du
   catalogue courant de la clé dédiée. Les erreurs remontent sans substitution
   interne.
+- Sur les versions compatibles, Hermes génère `prompt_cache_key` à partir du
+  préfixe stable, des outils et de la portée logique de la session. Le connecteur
+  sépare ces clés par domicile Hermes avant envoi, sans transmettre le chemin.
+  Sans clé fournie, aucun champ n’est ajouté. Le serveur décide de la réutilisation
+  effective ; ce mécanisme de routage ne constitue pas un contrôle d’accès.
 - Le cache mémoire est séparé par fournisseur, domicile Hermes et empreinte non
   secrète de la clé. La clé brute n’est pas mise en cache.
 - `auth status`, `whoami` ou `GET /models` ne prouvent ni la couverture tarifaire,
