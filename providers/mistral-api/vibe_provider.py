@@ -5,7 +5,7 @@ from agent import reasoning_effort as re_
 
 MODEL = 'mistral-vibe-cli-latest'
 BASE = 'https://api.mistral.ai/v1'
-SLUG = 'mistral-vibe'
+SLUG = 'mistral-api'
 UA = 'hermes-mistral-vibe/1.0'
 
 CONSOLE = 'https://console.mistral.ai'
@@ -195,7 +195,7 @@ def auth_handler(action, args):
         print('Mistral Vibe key stored; subscription billing is NOT guaranteed.')
         return True
     if action == 'status':
-        print('mistral-vibe: ' + ('configured (not live-validated)' if dedicated_key() else 'not configured'))
+        print('mistral-api: ' + ('configured (not live-validated)' if dedicated_key() else 'not configured'))
         return True
     if action == 'logout':
         pool = load_pool(SLUG)
@@ -204,7 +204,7 @@ def auth_handler(action, args):
         print('Local Vibe pool cleared. Unset MISTRAL_VIBE_API_KEY separately; remote key is not revoked.')
         return True
     if action == 'refresh':
-        raise RuntimeError('No refresh token: run hermes auth add mistral-vibe again')
+        raise RuntimeError('No refresh token: run hermes auth add mistral-api again')
     return False
 
 
@@ -276,7 +276,7 @@ class GuardedClient:
             raise RuntimeError('Provider restricted to its fixed origin and request headers')
         key = dedicated_key()
         if not key:
-            raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-vibe')
+            raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-api')
         requested_model = kwargs.get('model')
         key_fingerprint = _key_fingerprint(key)
         temperature_scope = (requested_model, key_fingerprint)

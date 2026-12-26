@@ -55,7 +55,7 @@ class ProviderTurnTests(unittest.TestCase):
     def test_default_model_is_not_an_unavailable_acp_identifier(self):
         import importlib.util
         from pathlib import Path
-        plugin=Path(__file__).resolve().parent.parent/'plugin/mistral-vibe-bridge/__init__.py'
+        plugin=Path(__file__).resolve().parent.parent/'plugin/mistral-acp/__init__.py'
         spec=importlib.util.spec_from_file_location('vibe_profile_default_model_test',plugin)
         module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         self.assertNotIn('mistral-5-0-flash',module.profile.fallback_models)
@@ -63,13 +63,13 @@ class ProviderTurnTests(unittest.TestCase):
     def test_profile_binds_client_per_agent_without_overwriting_direct_provider(self):
         from vibe_bridge.provider_profile import VibeBridgeProfile
         from providers import get_provider_profile
-        profile=VibeBridgeProfile(name='mistral-vibe-bridge',base_url='https://api.mistral.ai/v1',strict_client=True)
+        profile=VibeBridgeProfile(name='mistral-acp',base_url='https://api.mistral.ai/v1',strict_client=True)
         a=SimpleNamespace(); b=SimpleNamespace()
         one=profile.create_agent_client(a,api_key='synthetic')
         self.assertIs(one,profile.create_agent_client(a,api_key='synthetic'))
         self.assertIsNot(one,profile.create_agent_client(b,api_key='synthetic'))
-        self.assertEqual(profile.name,'mistral-vibe-bridge')
-        self.assertIsNot(get_provider_profile('mistral-vibe'),profile)
+        self.assertEqual(profile.name,'mistral-acp')
+        self.assertIsNot(get_provider_profile('mistral-api'),profile)
 
     def test_agent_client_creates_a_fresh_turn_for_each_conversation(self):
         from vibe_bridge.provider_client import ProviderClient

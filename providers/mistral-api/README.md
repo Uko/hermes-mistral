@@ -1,6 +1,6 @@
 # Hermes Mistral Vibe
 
-Plugin communautaire **non officiel** qui ajoute le fournisseur `mistral-vibe` à
+Plugin communautaire **non officiel** qui ajoute le fournisseur `mistral-api` à
 [Hermes Agent](https://github.com/NousResearch/hermes-agent). Il utilise l’API
 Chat Completions de Mistral directement : Hermes conserve sa boucle agent, ses
 outils et son interface.
@@ -41,14 +41,14 @@ python install.py --home "$env:LOCALAPPDATA\hermes"
 
 > **⚠️ Redémarrez maintenant Hermes Desktop** (ou rafraîchissez la session) :
 > le code Python du plugin n'est chargé qu'au démarrage. Sans redémarrage, le
-> fournisseur `mistral-vibe` ne sera pas actif dans la session en cours.
+> fournisseur `mistral-api` ne sera pas actif dans la session en cours.
 
 ```sh
-hermes auth add mistral-vibe   # connexion Mistral dans le navigateur
+hermes auth add mistral-api   # connexion Mistral dans le navigateur
 hermes model                   # sélection volontaire du fournisseur et du modèle
 ```
 
-Sur une machine sans navigateur : `hermes auth add mistral-vibe --no-browser`.
+Sur une machine sans navigateur : `hermes auth add mistral-api --no-browser`.
 Avec un profil nommé, préfixez les commandes de `hermes -p mon-profil` (voir
 « Authentification »). Une clé manuelle via `MISTRAL_VIBE_API_KEY` remplace la
 connexion navigateur si elle est définie.
@@ -58,7 +58,7 @@ Les sections suivantes détaillent chaque étape et les options.
 ## Fonctionnement
 
 - connexion navigateur Mistral avec PKCE, stockée dans le pool Hermes dédié
-  `mistral-vibe` ;
+  `mistral-api` ;
 - alternative manuelle `MISTRAL_VIBE_API_KEY` ;
 - découverte en lecture seule via `https://api.mistral.ai/v1/models` ;
 - filtrage strict sur `capabilities.completion_chat: true` ;
@@ -104,7 +104,7 @@ L’installateur utilise uniquement la bibliothèque standard Python. Il ne touc
 qu’à :
 
 ```text
-<dossier Hermes>/plugins/model-providers/mistral-vibe/
+<dossier Hermes>/plugins/model-providers/mistral-api/
   __init__.py
   plugin.yaml
   vibe_provider.py
@@ -138,28 +138,28 @@ modèle configuré.
 Pour le profil Hermes par défaut, lancez simplement :
 
 ```sh
-hermes auth add mistral-vibe
-hermes auth status mistral-vibe
+hermes auth add mistral-api
+hermes auth status mistral-api
 ```
 
 Sur une machine sans navigateur, utilisez l’option `--no-browser` :
 
 ```sh
-hermes auth add mistral-vibe --no-browser
+hermes auth add mistral-api --no-browser
 ```
 
 Si vous utilisez un profil Hermes nommé, passez son nom avec `-p` :
 
 ```sh
-hermes -p mon-profil auth add mistral-vibe
-hermes -p mon-profil auth status mistral-vibe
+hermes -p mon-profil auth add mistral-api
+hermes -p mon-profil auth status mistral-api
 ```
 
 Le plugin doit être installé dans ce même profil. Remplacez `mon-profil` par le
 nom affiché par `hermes profile list`.
 
 L’URL temporaire affichée est sensible. Le credential est enregistré par Hermes
-dans le pool `mistral-vibe` de `auth.json` avec les protections fournies par
+dans le pool `mistral-api` de `auth.json` avec les protections fournies par
 Hermes ; ce stockage local n’est pas présenté comme chiffré. La variable
 `MISTRAL_VIBE_API_KEY` a priorité si elle est définie.
 
@@ -208,21 +208,21 @@ garde-fous de requête. Aucun compte ni secret réel n’est requis.
 Pour le profil Hermes par défaut :
 
 ```sh
-hermes auth logout mistral-vibe
-hermes plugins remove mistral-vibe
+hermes auth logout mistral-api
+hermes plugins remove mistral-api
 ```
 
 Pour un profil nommé :
 
 ```sh
-hermes -p mon-profil auth logout mistral-vibe
-hermes -p mon-profil plugins remove mistral-vibe
+hermes -p mon-profil auth logout mistral-api
+hermes -p mon-profil plugins remove mistral-api
 ```
 
 La déconnexion efface le pool local, mais ne révoque pas nécessairement la clé
 distante. Retirez aussi `MISTRAL_VIBE_API_KEY` de votre environnement et utilisez
 les moyens fournis par Mistral pour toute révocation distante. La commande
-`hermes plugins remove` ne supprime que le plugin `mistral-vibe` du profil visé.
+`hermes plugins remove` ne supprime que le plugin `mistral-api` du profil visé.
 
 ## Licence
 

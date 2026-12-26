@@ -11,13 +11,13 @@ class BridgeDotenvAuthenticationTests(unittest.TestCase):
     def _profile(self):
         from vibe_bridge.provider_profile import VibeBridgeProfile
         return VibeBridgeProfile(
-            name='mistral-vibe-bridge', base_url='https://vibe-bridge.invalid/v1',
+            name='mistral-acp', base_url='https://vibe-bridge.invalid/v1',
             strict_client=True,
         )
 
     def _isolated_home(self, home, dotenv=None, pool=None):
-        plugin = home / 'plugins/model-providers/mistral-vibe-bridge'
-        shutil.copytree(Path(__file__).resolve().parent.parent / 'plugin/mistral-vibe-bridge', plugin)
+        plugin = home / 'plugins/model-providers/mistral-acp'
+        shutil.copytree(Path(__file__).resolve().parent.parent / 'plugin/mistral-acp', plugin)
         if dotenv is not None:
             (home / '.env').write_text(dotenv)
         if pool is not None:
@@ -55,13 +55,13 @@ class BridgeDotenvAuthenticationTests(unittest.TestCase):
                 token = set_hermes_home_override(home)
                 try:
                     runtime = resolve_runtime_provider(
-                        requested='mistral-vibe-bridge', target_model='mistral-large-4-0',
+                        requested='mistral-acp', target_model='mistral-large-4-0',
                     )
                 finally:
                     reset_hermes_home_override(token)
 
         self.assertEqual(runtime['api_key'], 'synthetic-dotenv')
-        self.assertEqual(runtime['provider'], 'mistral-vibe-bridge')
+        self.assertEqual(runtime['provider'], 'mistral-acp')
 
     def test_create_client_reads_real_profile_dotenv_without_forwarded_key(self):
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -132,8 +132,8 @@ class BridgeDotenvAuthenticationTests(unittest.TestCase):
                 patch('hermes_cli.auth.read_credential_pool', return_value=[row]) as pool:
             resolved = profile.resolve_api_key_secret()
 
-        self.assertEqual(resolved, ('synthetic-api-pool', 'mistral-vibe-pool'))
-        pool.assert_called_once_with('mistral-vibe')
+        self.assertEqual(resolved, ('synthetic-api-pool', 'mistral-api-pool'))
+        pool.assert_called_once_with('mistral-api')
 
     def test_blank_dotenv_falls_back_to_pool(self):
         profile = self._profile()

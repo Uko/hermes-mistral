@@ -60,7 +60,7 @@ class ProviderTests(unittest.TestCase):
     def test_profile_is_direct_and_dedicated(self):
         self.assertIsNotNone(importlib.util.find_spec('vibe_provider'), 'provider missing')
         from vibe_provider import profile, UA
-        self.assertEqual(profile.name, 'mistral-vibe')
+        self.assertEqual(profile.name, 'mistral-api')
         self.assertEqual(profile.display_name, 'Mistral Vibe')
         self.assertEqual(UA, 'hermes-mistral-vibe/1.0')
         self.assertEqual(profile.auth_type, 'api_key')

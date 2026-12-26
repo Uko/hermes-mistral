@@ -14,11 +14,11 @@ class ProviderClientSelectionTests(unittest.TestCase):
         from vibe_bridge.provider_profile import VibeBridgeProfile
 
         profile = VibeBridgeProfile(
-            name='mistral-vibe-bridge',
+            name='mistral-acp',
             base_url='https://vibe-bridge.invalid/v1',
             strict_client=True,
         )
-        agent = SimpleNamespace(provider='mistral-vibe-bridge')
+        agent = SimpleNamespace(provider='mistral-acp')
         settings = {'vibe': '/synthetic/vibe', 'python': '/synthetic/python'}
         with patch.object(providers, 'get_provider_profile', return_value=profile), \
                 patch('vibe_bridge.provider_profile.load_settings', return_value=settings):

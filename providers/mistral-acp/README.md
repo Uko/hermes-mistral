@@ -1,6 +1,6 @@
 # Mistral ACP for Hermes
 
-**Experimental.** Provider ID: `mistral-vibe-bridge`. The bridge runs Vibe over ACP and exposes the current Hermes tools over MCP. Vibe can request a tool; Hermes decides whether to run it and sends the result back. The container restricts filesystem and network access independently of the prompt.
+**Experimental.** Provider ID: `mistral-acp`. The bridge runs Vibe over ACP and exposes the current Hermes tools over MCP. Vibe can request a tool; Hermes decides whether to run it and sends the result back. The container restricts filesystem and network access independently of the prompt.
 
 ## Prerequisites and setup
 
@@ -10,7 +10,7 @@ This is the Linux/Docker implementation. It is not a generic drop-in for arbitra
 - The launcher expects Docker, the image named in [launcher.py](vibe_bridge/launcher.py), a Vibe **3.2.7** virtual environment with `lib/python3.14/site-packages`, and a compatible standalone Python runtime with `bin/python3.14` (development baseline: 3.14.5). The two paths below are directories, not executable files. Make sure the runtime and image match your architecture.
 - The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner.
 
-From `providers/mistral-acp/`, expose the package to the Python environment that runs Hermes. For a source checkout, add this directory to the Hermes process’s `PYTHONPATH` and copy `plugin/mistral-vibe-bridge/` into `$HERMES_HOME/plugins/model-providers/` without overwriting an existing installation. This source path must remain available. The package also declares a Python entry point; do not register both discovery paths at once.
+From `providers/mistral-acp/`, expose the package to the Python environment that runs Hermes. For a source checkout, add this directory to the Hermes process’s `PYTHONPATH` and copy `plugin/mistral-acp/` into `$HERMES_HOME/plugins/model-providers/` without overwriting an existing installation. This source path must remain available. The package also declares a Python entry point; do not register both discovery paths at once.
 
 Create `$HERMES_HOME/storage/hermes-vibe-bridge/settings.toml` (default Hermes home: `~/.hermes`):
 
@@ -19,7 +19,7 @@ vibe = "/absolute/path/to/vibe-3.2.7"
 python = "/absolute/path/to/python-3.14.5"
 ```
 
-Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The provider can also resolve a credential from the existing `mistral-vibe` pool. Never put credentials in this repository or in the TOML file. Reload Hermes and select `mistral-vibe-bridge` explicitly. Model discovery is separate from inference and billing.
+Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The provider can also resolve a credential from the `mistral-api` pool. Never put credentials in this repository or in the TOML file. Reload Hermes and select `mistral-acp` explicitly. Model discovery is separate from inference and billing.
 
 ## Testing
 

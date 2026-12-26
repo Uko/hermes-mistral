@@ -9,7 +9,7 @@ description = "Hermes-owned structured tools through Mistral Vibe"
 requires-python = ">=3.11"
 
 [project.entry-points."hermes_agent.plugins"]
-mistral-vibe-bridge = "vibe_bridge.provider_profile:register"
+mistral-acp = "vibe_bridge.provider_profile:register"
 
 [tool.setuptools.packages.find]
 include = ["vibe_bridge*"]

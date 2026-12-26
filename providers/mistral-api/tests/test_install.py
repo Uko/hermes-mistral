@@ -37,7 +37,7 @@ class InstallTests(unittest.TestCase):
             result = self.run_installer(home)
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            target = home / 'plugins' / 'model-providers' / 'mistral-vibe'
+            target = home / 'plugins' / 'model-providers' / 'mistral-api'
             self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(MANAGED))
             self.assertEqual(before, {name: digest(home / name) for name in protected})
 
@@ -59,7 +59,7 @@ class InstallTests(unittest.TestCase):
             home = Path(folder) / 'home'
             home.mkdir()
             self.assertEqual(self.run_installer(home).returncode, 0)
-            target = home / 'plugins' / 'model-providers' / 'mistral-vibe'
+            target = home / 'plugins' / 'model-providers' / 'mistral-api'
             unexpected = target / 'foreign.txt'
             unexpected.write_text('not owned by this installer')
 
@@ -83,13 +83,13 @@ class InstallTests(unittest.TestCase):
             code = '''
 from providers import get_provider_profile
 from hermes_cli.runtime_provider import resolve_runtime_provider
-p = get_provider_profile('mistral-vibe')
+p = get_provider_profile('mistral-api')
 assert p is not None and p.display_name == 'Mistral Vibe'
-r = resolve_runtime_provider(requested='mistral-vibe', target_model='mistral-vibe-cli-latest')
-assert r['provider'] == 'mistral-vibe' and r['api_key'] == 'fake-plan-key', r
+r = resolve_runtime_provider(requested='mistral-api', target_model='mistral-vibe-cli-latest')
+assert r['provider'] == 'mistral-api' and r['api_key'] == 'fake-plan-key', r
 assert r['base_url'] == 'https://api.mistral.ai/v1'
 from hermes_cli.models import list_available_providers, cached_provider_model_ids
-row = next(row for row in list_available_providers() if row['id'] == 'mistral-vibe')
+row = next(row for row in list_available_providers() if row['id'] == 'mistral-api')
 assert row['authenticated'], row
 import httpx
 from unittest.mock import patch
@@ -99,7 +99,7 @@ payload = {'data': [
 ]}
 with patch('httpx.HTTPTransport', return_value=httpx.MockTransport(
         lambda req: httpx.Response(200, json=payload))):
-    ids = cached_provider_model_ids('mistral-vibe', force_refresh=True)
+    ids = cached_provider_model_ids('mistral-api', force_refresh=True)
 assert ids == ['mistral-vibe-cli-latest', 'chat-visible'], ids
 cache_text = __import__('pathlib').Path(__import__('os').environ['HERMES_HOME']).joinpath(
     'provider_models_cache.json').read_text()

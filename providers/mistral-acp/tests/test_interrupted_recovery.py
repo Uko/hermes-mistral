@@ -52,9 +52,9 @@ class FreshSessionRecoveryTests(unittest.TestCase):
                                       recovered_tool_calls=context.recovered_tool_calls)
             yield SimpleNamespace(broker=broker, session_factory=launch)
 
-        profile = VibeBridgeProfile(name='mistral-vibe-bridge',
+        profile = VibeBridgeProfile(name='mistral-acp',
                                     base_url='https://vibe-bridge.invalid/v1', strict_client=True)
-        agent = SimpleNamespace(provider='mistral-vibe-bridge', session_id='conversation-A')
+        agent = SimpleNamespace(provider='mistral-acp', session_id='conversation-A')
         with patch.object(providers, 'get_provider_profile', return_value=profile), \
                 patch('vibe_bridge.provider_profile.load_settings', return_value=settings), \
                 patch('vibe_bridge.clean_no_tool.turn_services', side_effect=services):

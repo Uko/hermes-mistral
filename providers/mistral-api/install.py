@@ -29,7 +29,7 @@ def main():
     if home.exists() and not home.is_dir():
         parser.error('--home must name a directory')
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target = home / 'plugins' / 'model-providers' / 'mistral-vibe'
+    target = home / 'plugins' / 'model-providers' / 'mistral-api'
 
     if target.exists() or target.is_symlink():
         if not (args.update or args.force):
@@ -47,7 +47,7 @@ def main():
 
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
-    staging = parent / ('.mistral-vibe.install-' + uuid.uuid4().hex)
+    staging = parent / ('.mistral-api.install-' + uuid.uuid4().hex)
     source = Path(__file__).resolve().parent
     try:
         staging.mkdir(mode=0o700)

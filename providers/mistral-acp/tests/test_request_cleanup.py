@@ -69,11 +69,11 @@ class RequestCloseSelectionTests(unittest.TestCase):
         from vibe_bridge.provider_profile import VibeBridgeProfile
 
         profile = VibeBridgeProfile(
-            name='mistral-vibe-bridge',
+            name='mistral-acp',
             base_url='https://vibe-bridge.invalid/v1',
             strict_client=True,
         )
-        agent = type('Agent', (), {'provider': 'mistral-vibe-bridge'})()
+        agent = type('Agent', (), {'provider': 'mistral-acp'})()
         settings = {'vibe': '/synthetic/vibe', 'python': '/synthetic/python'}
         from unittest.mock import patch
         with patch.object(providers, 'get_provider_profile', return_value=profile), \
