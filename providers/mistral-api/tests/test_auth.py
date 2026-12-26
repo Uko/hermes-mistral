@@ -6,6 +6,34 @@ import httpx
 import vibe_provider as vp
 
 class AuthTests(unittest.TestCase):
+    def test_routed_key_and_dotenv_reach_the_wire(self):
+        from agent import secret_scope as scope
+        name = 'MISTRAL_VIBE_API_KEY'
+        self.assertEqual(Path(vp.__file__).resolve(), Path(__file__).resolve().parents[1] / 'vibe_provider.py')
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
+                'HERMES_HOME': home, name: 'launch'}):
+            multiplex = scope.set_multiplex_context(True)
+            self.addCleanup(scope.reset_multiplex_context, multiplex)
+            client = vp.profile.create_client(api_key='forwarded')
+            self.addCleanup(client.close)
+            for mapping, file_value, expected in [({}, None, ''), ({name: ' '}, None, ''),
+                    ({name: 'routed'}, None, 'routed'), ({name: 'stale'}, 'fresh', 'fresh')]:
+                if file_value:
+                    Path(home, '.env').write_text(f'{name}={file_value}\n')
+                token = scope.set_secret_scope(mapping, profile_home=home)
+                try:
+                    self.assertTrue(vp.dedicated_key() == expected)
+                    if expected:
+                        seen = []
+                        def reply(req):
+                            seen.append(req.headers['authorization'])
+                            return httpx.Response(200, json={'choices': []})
+                        with patch('httpx.HTTPTransport', return_value=httpx.MockTransport(reply)):
+                            client.create(model=vp.MODEL, messages=[])
+                        self.assertTrue(seen == ['Bearer ' + expected])
+                finally:
+                    scope.reset_secret_scope(token)
+
     def test_mocked_login_rejects_unsafe_urls_without_opening_browser(self):
         for field, value in [('sign_in_url','https://evil.invalid/login'),
                              ('poll_url','https://console.mistral.ai@evil.invalid/poll'),
