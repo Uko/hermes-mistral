@@ -123,7 +123,7 @@ class AuthTests(unittest.TestCase):
             vp.login(open_browser=opened.append)
             self.assertEqual(len(opened), 1)
             from hermes_cli.auth import read_credential_pool
-            rows = read_credential_pool('mistral-vibe')
+            rows = read_credential_pool('mistral-api')
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['access_token'], 'fake-plan-key')
             self.assertEqual(rows[0]['auth_type'], 'api_key')

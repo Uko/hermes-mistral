@@ -12,7 +12,7 @@ MODELS = ('mistral-5-flash', 'mistral-5-0-flash', 'mistral-5-nano', 'mistral-5-0
 
 class ReasoningTests(unittest.TestCase):
     def setUp(self):
-        self.profile = VibeBridgeProfile(name='mistral-vibe-bridge', base_url='https://vibe-bridge.invalid/v1', strict_client=True)
+        self.profile = VibeBridgeProfile(name='mistral-acp', base_url='https://vibe-bridge.invalid/v1', strict_client=True)
 
     def request(self, model, config):
         return ChatCompletionsTransport().build_kwargs(model,

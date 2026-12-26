@@ -37,12 +37,12 @@ class ProviderRegistrationTests(unittest.TestCase):
                 yield SimpleNamespace(session=session,sid='fake',guard=BoundContext(prepare_context(messages),session,'fake'))
             try: yield SimpleNamespace(broker=broker,session_factory=session_factory)
             finally: broker.close(); closed.append(True)
-        plugin=Path(__file__).resolve().parent.parent/'plugin/mistral-vibe-bridge/__init__.py'
+        plugin=Path(__file__).resolve().parent.parent/'plugin/mistral-acp/__init__.py'
         spec=importlib.util.spec_from_file_location('vibe_bridge_test_plugin',plugin)
         module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        self.assertIs(providers.get_provider_profile('mistral-vibe-bridge'),module.profile)
+        self.assertIs(providers.get_provider_profile('mistral-acp'),module.profile)
         with patch.object(provider_profile,'load_settings',return_value={'vibe':'/synthetic/vibe','python':'/synthetic/python'}),patch.object(provider_profile,'turn_services',side_effect=fake_services),patch('tools.schemas.get_tool_definitions',return_value=[{'type':'function','function':schema}]),patch('tools.schemas.check_toolset_requirements',return_value={}),patch('hermes_cli.plugins.discover_plugins',return_value=None):
-            agent=AIAgent(provider='mistral-vibe-bridge',api_key='synthetic',base_url='https://vibe-bridge.invalid/v1',model='synthetic',quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=['vibe_scratch'],max_iterations=3)
+            agent=AIAgent(provider='mistral-acp',api_key='synthetic',base_url='https://vibe-bridge.invalid/v1',model='synthetic',quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=['vibe_scratch'],max_iterations=3)
             one=agent.run_conversation('Use clock.')
             two=agent.run_conversation('Use clock again.',conversation_history=one['messages'][1:])
         self.assertIn('MIDDAY',one['final_response'])

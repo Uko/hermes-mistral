@@ -157,7 +157,7 @@ class ReasoningWireTests(unittest.TestCase):
             provider_profile=profile,
             reasoning_config={'enabled': True, 'effort': 'medium'},
             base_url=BASE,
-            provider_name='mistral-vibe',
+            provider_name='mistral-api',
         )
         self.assertEqual(kwargs.get('reasoning_effort'), 'low')
         self.assertNotIn('reasoning_effort', kwargs.get('extra_body') or {})

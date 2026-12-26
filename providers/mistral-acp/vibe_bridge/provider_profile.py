@@ -90,9 +90,9 @@ class VibeBridgeProfile(ProviderProfile):
         key = (get_env_value_prefer_dotenv('MISTRAL_VIBE_API_KEY') or '').strip()
         if key:
             return key, 'MISTRAL_VIBE_API_KEY'
-        for row in read_credential_pool('mistral-vibe'):
+        for row in read_credential_pool('mistral-api'):
             if isinstance(row, dict) and row.get('auth_type') == 'api_key' and row.get('access_token'):
-                return row['access_token'], 'mistral-vibe-pool'
+                return row['access_token'], 'mistral-api-pool'
         return '', ''
 
     def create_client(self, **kwargs):
@@ -136,7 +136,7 @@ class VibeBridgeProfile(ProviderProfile):
 def register():
     from providers import register_provider
     profile=VibeBridgeProfile(
-        name='mistral-vibe-bridge',
+        name='mistral-acp',
         display_name='Mistral Vibe (Hermes bridge)',
         description='Mistral through the Vibe client with Hermes-owned tools',
         auth_type='api_key',

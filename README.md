@@ -2,10 +2,10 @@
 
 Two independent community connectors for [Hermes Agent](https://github.com/NousResearch/hermes-agent). Choose how Hermes reaches Mistral:
 
-- **[Mistral API](providers/mistral-api/)** (`mistral-vibe`) sends Chat Completions requests directly to Mistral. No Vibe executable or Docker required.
-- **[Mistral ACP](providers/mistral-acp/)** (`mistral-vibe-bridge`, experimental) runs the official Vibe client over ACP in a restricted Docker container. Hermes handles tool approvals and execution.
+- **[Mistral API](providers/mistral-api/)** (`mistral-api`) sends Chat Completions requests directly to Mistral. No Vibe executable or Docker required.
+- **[Mistral ACP](providers/mistral-acp/)** (`mistral-acp`, experimental) runs the official Vibe client over ACP in a restricted Docker container. Hermes handles tool approvals and execution.
 
-The directory names describe the two routes. The provider IDs in parentheses are the actual values to use in Hermes. Existing configurations do **not** need to be renamed. Installing one connector does not install the other.
+The directory names describe the two routes. The provider IDs in parentheses are the actual values to use in Hermes. Existing configurations must be updated to the new IDs. Installing one connector does not install the other.
 
 ## Direct API quick start
 

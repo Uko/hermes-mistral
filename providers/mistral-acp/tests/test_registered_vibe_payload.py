@@ -68,9 +68,9 @@ class RegisteredVibePayload(unittest.TestCase):
                 finally: broker.close()
             history=[{'role':'user','content':'SYNTHETIC_OLD_USER'}, {'role':'assistant','content':'SYNTHETIC_OLD_ASSISTANT'}]
             provider_profile.register()
-            self.assertIsInstance(get_provider_profile('mistral-vibe-bridge'),provider_profile.VibeBridgeProfile)
+            self.assertIsInstance(get_provider_profile('mistral-acp'),provider_profile.VibeBridgeProfile)
             with patch.dict(os.environ,{'VIBE_HOME':str(home)}),patch.object(provider_profile,'load_settings',return_value={'vibe':'/unused','python':'/unused'}),patch.object(provider_profile,'turn_services',side_effect=services),patch('tools.schemas.get_tool_definitions',return_value=[]),patch('tools.schemas.check_toolset_requirements',return_value={}),patch('hermes_cli.plugins.discover_plugins',return_value=None):
-                agent=AIAgent(provider='mistral-vibe-bridge',api_key='synthetic',base_url='https://vibe-bridge.invalid/v1',model='synthetic',quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=[],max_iterations=3)
+                agent=AIAgent(provider='mistral-acp',api_key='synthetic',base_url='https://vibe-bridge.invalid/v1',model='synthetic',quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=[],max_iterations=3)
                 result=agent.run_conversation('SYNTHETIC_LATEST_USER',system_message='SYNTHETIC_SYSTEM_IDENTITY',conversation_history=history)
             self.assertIn('SYNTHETIC_REPLY',result.get('final_response',''))
             self.assertEqual(agent.session_prompt_tokens,10)

@@ -27,13 +27,13 @@ class RuntimeTests(unittest.TestCase):
             client = profile.create_client(base_url=BASE)
             self.assertEqual(transport.normalize_response(client.chat.completions.create(**kwargs)).content, '{"ok":true}')
             client.close()
-            client, model = resolve_provider_client('mistral-vibe', MODEL)
+            client, model = resolve_provider_client('mistral-api', MODEL)
             self.assertIsNotNone(client)
             result = client.chat.completions.create(model=model, messages=[{'role':'user','content':'json'}],
                 extra_body={'response_format':{'type':'json_object'}})
             self.assertEqual(result.choices[0].message.content, '{"ok":true}')
             client.close()
-            async_client, model = resolve_provider_client('mistral-vibe', MODEL, async_mode=True)
+            async_client, model = resolve_provider_client('mistral-api', MODEL, async_mode=True)
             async def request():
                 return await async_client.chat.completions.create(model=model, messages=[{'role':'user','content':'test'}])
             result = asyncio.run(request())
@@ -50,7 +50,7 @@ class RuntimeTests(unittest.TestCase):
             return httpx.Response(200, headers={'content-type':'text/event-stream'},
                 content='data: '+json.dumps(chunk)+'\n\ndata: [DONE]\n\n')
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HERMES_HOME':home, 'MISTRAL_VIBE_API_KEY':'fake'}), patch('httpx.HTTPTransport', return_value=httpx.MockTransport(fake)):
-            client, model = resolve_provider_client('mistral-vibe', MODEL, async_mode=True)
+            client, model = resolve_provider_client('mistral-api', MODEL, async_mode=True)
             async def request():
                 with self.assertRaisesRegex(RuntimeError, 'current dedicated key catalog'):
                     await client.chat.completions.create(model='wrong', messages=[])
