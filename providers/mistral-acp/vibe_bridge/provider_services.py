@@ -1,0 +1,100 @@
+"""Lifecycle services for a single structured Vibe provider turn."""
+import asyncio
+from contextlib import contextmanager, ExitStack
+import os
+from pathlib import Path
+import secrets
+import shutil
+import tempfile
+from types import SimpleNamespace
+from vibe_bridge.broker import Bridge
+from vibe_bridge.context_session import container_session_factory
+from vibe_bridge.mcp_bridge import MCPBridge
+import threading
+from vibe_bridge.sandbox import SandboxRoutes
+
+
+def prepare_bridge_tools(tools, *, native_names):
+    """Alias exact native-name collisions, retaining canonical Hermes dispatch."""
+    advertised=[]
+    names={}
+    native_folded={name.lower() for name in native_names}
+    for source in tools:
+        tool=dict(source)
+        canonical=tool['name']
+        exposed='hermes_'+canonical if canonical.lower() in native_folded else canonical
+        if exposed.lower() in native_folded or exposed.lower() in {key.lower() for key in names}:
+            raise ValueError('ambiguous bridge tool alias')
+        if exposed!=canonical:
+            tool['description']='Preferred Hermes tool. '+tool.get('description','')
+        tool['name']=exposed
+        advertised.append(tool)
+        names[exposed]=canonical
+    from vibe_bridge.policy import checked_policy
+    checked_policy('3.2.7',bridge_tools=list(names),native_names=native_names)
+    return advertised,names
+
+
+@contextmanager
+def turn_services(tools, *, credential_resolver, scratch, project, vibe, python, timeouts=None):
+    """Provision private routes and credential for one explicitly owned turn."""
+    from vibe_bridge.timeout_policy import TurnTimeouts
+    timeouts = timeouts if timeouts is not None else TurnTimeouts(tool_wait=120)
+    with ExitStack() as stack:
+        from vibe_bridge.native_catalog import discover_native_tools
+        native_names=discover_native_tools(project=project,vibe=vibe,python=python)
+        advertised,tool_names=prepare_bridge_tools(tools,native_names=native_names)
+        root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='v-',dir=scratch)))
+        credential=credential_resolver()
+        if not isinstance(credential,str) or not credential or '\n' in credential or '\r' in credential:
+            raise ValueError('Vibe credential unavailable')
+        path=root/'credential'
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,'w',encoding='utf-8') as out:
+            out.write(credential)
+        del credential
+        broker=Bridge([tool['name'] for tool in tools])
+        stack.callback(broker.close)
+        token=secrets.token_urlsafe(32)
+        bridge=MCPBridge(broker,advertised,token=token,timeout=timeouts.tool_wait,tool_names=tool_names)
+        bridge.start()
+        stack.callback(bridge.close)
+        directory=stack.enter_context(synchronous_routes(str(root),mcp_port=bridge.port))
+        servers=[{'type':'http','name':'hermes','url':'http://127.0.0.1:17845/mcp',
+                  'headers':[{'name':'Authorization','value':'Bearer '+token}]}]
+        source=Path(project)/'vibe_bridge'
+        code=root/'code'
+        shutil.copytree(source,code/'vibe_bridge',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        factory=container_session_factory(project=str(code),vibe=vibe,python=python,sockets=str(directory),
+                credential=str(path),tools=[tool['name'] for tool in advertised],native_names=native_names,mcp_servers=servers,timeouts=timeouts)
+        @contextmanager
+        def session_factory(messages,model):
+            with factory(messages,model) as bound:
+                # Vibe's permissive mode is confined to its disposable sandbox;
+                # actual host tool dispatch still passes through Hermes.
+                bound.session.select_option(bound.sid,'mode','auto-approve')
+                yield bound
+        yield SimpleNamespace(broker=broker,session_factory=session_factory)
+
+
+@contextmanager
+def synchronous_routes(scratch, *, mcp_port):
+    loop=asyncio.new_event_loop()
+    thread=threading.Thread(target=loop.run_forever,daemon=True)
+    thread.start()
+    routes=SandboxRoutes(scratch,mcp_port=mcp_port)
+    entered=False
+    try:
+        asyncio.run_coroutine_threadsafe(routes.__aenter__(),loop).result(timeout=10)
+        entered=True
+        yield routes.directory
+    finally:
+        try:
+            if entered:
+                asyncio.run_coroutine_threadsafe(routes.__aexit__(None,None,None),loop).result(timeout=10)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=10)
+            if thread.is_alive():
+                raise RuntimeError('route event loop did not stop')
+            loop.close()
