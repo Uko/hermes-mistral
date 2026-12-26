@@ -70,7 +70,10 @@ Les sections suivantes détaillent chaque étape et les options.
   `mistral-large-4`/`mistral-large-4-0` : `low`/`medium`/`high`, live
   2026-11-10 ;
   `mistral-5-flash`/`mistral-5-0-flash`/`mistral-5-nano`/`mistral-5-0-nano` :
-  `low`/`high`/`max`, live 2026-12-23). L'effort configuré dans Hermes
+  `low`/`high`/`max`, live 2026-12-23 ; DeepSeek V4 : `low`/`high`/`max` ;
+  Medium 3 et les alias reconnus de Small, Magistral et Vibe CLI : `high`
+  uniquement pour une demande explicite de niveau `high` ou supérieur,
+  sinon le champ est omis). L'effort configuré dans Hermes
   (`agent.reasoning_effort`, ex. `medium`) est ramené au niveau supporté le
   plus proche sans jamais escalader ; tout autre modèle garde l'effort par
   défaut du relay (fail-closed) ;

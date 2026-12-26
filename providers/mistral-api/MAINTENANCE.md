@@ -49,11 +49,11 @@
 - Panorama non-GLM vérifié live (2026-10-03, sondage 400 zéro-génération) :
   Codestral/Ministral/Large/Voxtral → « reasoning_effort is not enabled » (ne
   jamais leur envoyer le champ) ; Mistral-medium (toutes variantes), Magistral,
-  Small et `mistral-vibe-cli-*` → vocabulaire `none/high` uniquement. Ne pas
-  activer ces familles par défaut : le clamp Hermes never-escalate ne peut pas
-  exprimer `medium` sur `none/high` (l'unique niveau non-nul serait une
-  escalade). Une activation future ne peut venir que d'un effort configuré
-  `high` ou `none` explicitement.
+  Small et `mistral-vibe-cli-*` → vocabulaire `none/high` uniquement.
+  Pour les modèles reconnus, le connecteur omet le champ sous `high` au lieu
+  de laisser le clamp Hermes augmenter automatiquement un effort inférieur.
+  Les niveaux supplémentaires de DeepSeek V4 et les alias proviennent de la
+  PR amont nº 6 ; les tests hors ligne ne valident pas le service distant.
 - Ajout live 2026-12-23 : `mistral-5-flash`, `mistral-5-0-flash`,
   `mistral-5-nano` et `mistral-5-0-nano` acceptent exactement
   `low`/`high`/`max` (même vocabulaire que GLM-5.3) ; `none`/`minimal`/

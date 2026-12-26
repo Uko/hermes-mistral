@@ -36,10 +36,7 @@ _GLM_XHIGH_TO_MAX = {'xhigh': 'max'}  # vendor top-tier mapping, mirrors GLM53_O
 # accept exactly low/medium/high (server default is high); none/minimal/xhigh/
 # max 400 with the supported set listed in the body, so 'none' cannot disable
 # thinking there. mistral-large-latest, mistral-large-2512, codestral, ministral
-# and voxtral reject the field entirely ("not enabled"). The none/high-only
-# families (mistral-medium*, magistral-*, mistral-small*, mistral-vibe-cli-*)
-# stay fail-closed by design: the never-escalate clamp cannot express 'medium'
-# on a none/high wire without escalating to 'high' (see MAINTENANCE.md).
+# and voxtral reject the field entirely ("not enabled").
 _VIBE_LARGE4_EFFORTS = ('low', 'medium', 'high')
 _VIBE_LARGE4_TOKENS = ('mistral-large-4',)  # also matches mistral-large-4-0
 # Live-verified on the relay 2026-12-23: mistral-5-flash, mistral-5-0-flash,
@@ -49,6 +46,14 @@ _VIBE_LARGE4_TOKENS = ('mistral-large-4',)  # also matches mistral-large-4-0
 _VIBE_MISTRAL5_EFFORTS = ('low', 'high', 'max')
 _VIBE_MISTRAL5_TOKENS = ('mistral-5-flash', 'mistral-5-0-flash',
                          'mistral-5-nano', 'mistral-5-0-nano')
+
+
+# Additional relay vocabularies reported by nebneo/hermes-mistral-vibe #6.
+_HIGH_ONLY_IDS = (MODEL, 'mistral-medium-3', 'mistral-medium-3-5', 'mistral-medium-latest',
+                  'mistral-medium-2604', 'mistral-small-latest', 'mistral-small-2603',
+                  'magistral-medium-latest', 'magistral-small-latest')
+_DEEPSEEK_IDS = ('deepseek-v4', 'deepseek-ai/deepseek-v4', 'deepseek-v4.1-flash',
+                 'deepseek-v4-1-flash-1017')
 
 
 def _relay_effort_set(model):
@@ -72,6 +77,11 @@ def _relay_effort_set(model):
         return _VIBE_LARGE4_EFFORTS
     if any(token in name for token in _VIBE_MISTRAL5_TOKENS):
         return _VIBE_MISTRAL5_EFFORTS
+    if name in _HIGH_ONLY_IDS or name.startswith(('mistral-medium-3-', 'mistral-medium-3.',
+                                                   'mistral-vibe-cli-')):
+        return ('high',)
+    if name in _DEEPSEEK_IDS or name.removeprefix('deepseek-ai/').startswith(('deepseek-v4-', 'deepseek-v4.')):
+        return ('low', 'high', 'max')
     return None
 
 
@@ -431,6 +441,12 @@ class VibeProfile(ProviderProfile):
         effort = re_.requested_effort(reasoning_config)
         if effort in (None, 'none'):
             return extra_body, top_level
+        # Hermes clamps requests below the minimum up to the first level.
+        # For high-only models that would enable expensive reasoning silently.
+        if efforts == ('high',):
+            if effort in ('high', 'xhigh', 'max', 'ultra'):
+                top_level['reasoning_effort'] = 'high'
+            return extra_body, top_level
         clamped = re_.clamp_effort(effort, efforts, _GLM_XHIGH_TO_MAX)
         if clamped in efforts:
             top_level['reasoning_effort'] = clamped
@@ -505,7 +521,8 @@ def _metadata_fields():
     # Older Hermes versions reject fields they do not yet expose.
     from dataclasses import fields
     models = ('mistral-large-4', 'mistral-large-4-0', 'zai-glm-5-3', 'zai-glm-5-3-flash',
-              'zai-glm-5', 'zai-glm-latest', 'zai-glm-5-2', *_VIBE_MISTRAL5_TOKENS)
+              'zai-glm-5', 'zai-glm-latest', 'zai-glm-5-2', *_VIBE_MISTRAL5_TOKENS,
+              *_HIGH_ONLY_IDS, *_DEEPSEEK_IDS)
     metadata = {
         'metadata_hostnames': ('api.mistral.ai',),
         'model_capabilities': {model: {'supports_reasoning': True} for model in models},

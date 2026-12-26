@@ -58,6 +58,29 @@ class ReasoningExtrasTests(unittest.TestCase):
                 self.assertEqual(profile.build_api_kwargs_extras(
                     reasoning_config=config, model='zai-glm-5-3'), ({}, {}))
 
+    def test_added_high_only_models_never_raise_lower_requests(self):
+        for model in (MODEL, 'mistral-medium-3', 'mistral-medium-3-5', 'mistral-medium-latest',
+                      'mistral-medium-2604', 'mistral-small-latest', 'mistral-small-2603',
+                      'magistral-medium-latest', 'magistral-small-latest'):
+            self.assertEqual(profile.setup_reasoning_efforts(model), ('high',))
+            self.assertTrue(profile.model_capabilities[model]['supports_reasoning'])
+            for effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+                with self.subTest(model=model, effort=effort):
+                    expected = {'reasoning_effort': 'high'} if effort in ('high', 'xhigh', 'max') else {}
+                    self.assertEqual(profile.build_api_kwargs_extras(model=model,
+                        reasoning_config={'enabled': True, 'effort': effort}), ({}, expected))
+            self.assertEqual(profile.build_api_kwargs_extras(model=model,
+                reasoning_config={'enabled': False, 'effort': 'high'}), ({}, {}))
+
+    def test_added_deepseek_efforts(self):
+        for model in ('deepseek-v4-1-flash-1017', 'deepseek-v4.1-flash', 'deepseek-ai/deepseek-v4'):
+            self.assertEqual(profile.setup_reasoning_efforts(model), ('low', 'high', 'max'))
+            for effort, wire in [('low', 'low'), ('medium', 'low'), ('high', 'high'), ('max', 'max')]:
+                self.assertEqual(profile.build_api_kwargs_extras(model=model,
+                    reasoning_config={'enabled': True, 'effort': effort}), ({}, {'reasoning_effort': wire}))
+        for model in ('deepseek-v40', 'mistral-medium-30', 'not-mistral-medium-3'):
+            self.assertIsNone(profile.setup_reasoning_efforts(model))
+
     def test_only_verified_glm_models_emit(self):
         """Fail-closed: non-GLM and unverified GLM versions keep the relay default."""
         for model in (MODEL, 'mistral-medium-latest', 'zai-glm-6', 'zai-glm-4-5', 'some-model'):
