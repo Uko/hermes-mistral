@@ -221,6 +221,57 @@ def _is_server_managed_temperature_rejection(error):
             and 'temperature is controlled by reasoning_effort' in str(detail.get('message', '')))
 
 
+class _StreamCall:
+    """Relay iterates on-loop; auxiliary callers await. Dispatch only once."""
+    def __init__(self, create, kwargs):
+        from concurrent.futures import Future
+        from contextvars import copy_context
+        from threading import Lock
+        self._result = Future()
+        self._lock = Lock()
+        context = copy_context()
+        self._send = lambda: context.run(create, **kwargs)
+
+    def _resolve(self):
+        with self._lock:
+            if not self._result.done():
+                try:
+                    self._result.set_result(self._send())
+                except Exception as error:
+                    self._result.set_exception(error)
+        return self._result.result()
+
+    def __iter__(self):
+        yield from self._resolve()
+
+    @property
+    def response(self):
+        return self._resolve().response
+
+    def close(self):
+        if self._result.done() and self._result.exception() is None:
+            self._result.result().close()
+
+    def __await__(self):
+        return self._async_stream().__await__()
+
+    async def _async_stream(self):
+        import asyncio
+        result = await asyncio.to_thread(self._resolve)
+
+        async def chunks():
+            sentinel = object()
+            iterator = iter(result)
+            try:
+                while True:
+                    item = await asyncio.to_thread(next, iterator, sentinel)
+                    if item is sentinel:
+                        break
+                    yield item
+            finally:
+                await asyncio.to_thread(result.close)
+        return chunks()
+
 class GuardedClient:
     """Validation is deferred: Hermes swallows create_client hook exceptions."""
     # Preserve this guard instead of rebuilding an unguarded AsyncOpenAI client.
@@ -240,25 +291,13 @@ class GuardedClient:
             asyncio.get_running_loop()
         except RuntimeError:
             return self._create(**kwargs)
+        if kwargs.get('stream'):
+            return _StreamCall(self._create, kwargs)
         return self._async_create(**kwargs)
 
     async def _async_create(self, **kwargs):
         import asyncio
-        result = await asyncio.to_thread(self._create, **kwargs)
-        if not kwargs.get('stream'):
-            return result
-        async def chunks():
-            sentinel = object()
-            iterator = iter(result)
-            try:
-                while True:
-                    item = await asyncio.to_thread(next, iterator, sentinel)
-                    if item is sentinel:
-                        break
-                    yield item
-            finally:
-                await asyncio.to_thread(result.close)
-        return chunks()
+        return await asyncio.to_thread(self._create, **kwargs)
 
     def _create(self, **kwargs):
         import httpx
@@ -271,9 +310,19 @@ class GuardedClient:
             kwargs.pop('extra_body', None)
             if 'response_format' in body:
                 kwargs.setdefault('response_format', body['response_format'])
+        # Accept Relay trace context, but don't export arbitrary vendor/user data.
+        headers = kwargs.get('extra_headers')
+        if isinstance(headers, dict) and all(isinstance(k, str) and k.lower() in
+                ('traceparent', 'tracestate', 'baggage') for k in headers):
+            kwargs.pop('extra_headers')
+            trace = {k.lower(): value for k, value in headers.items() if k.lower() == 'traceparent'}
+        else:
+            trace = {}
         if (str(self.kwargs.get('base_url') or BASE).rstrip('/') != BASE
                 or any(kwargs.get(k) for k in ('extra_headers', 'extra_body', 'extra_query'))):
             raise RuntimeError('Provider restricted to its fixed origin and request headers')
+        if trace:
+            kwargs['extra_headers'] = trace
         key = dedicated_key()
         if not key:
             raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-api')
