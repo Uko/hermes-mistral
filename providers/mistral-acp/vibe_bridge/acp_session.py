@@ -1,7 +1,11 @@
 """Minimal ACP transport: agent text is data, never a tool authority."""
 import contextlib
 import itertools
+import logging
 import json
+import os
+import signal
+from vibe_bridge.prompt_trace import PromptTrace, failure_site
 import queue
 import subprocess
 import threading
@@ -9,7 +13,39 @@ import time
 from vibe_bridge.context_handoff import image_content_blocks
 
 
+_LOG = logging.getLogger(__name__)
+_level = os.environ.get('MISTRAL_ACP_LOG_LEVEL', '').strip().upper()
+if _level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
+    _LOG.setLevel(_level)
+
+_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'not_started', 'read_failed', 'denial_echo')
+_READS = {'skill_pending': ('skill', 'skill'), 'file_pending': ('read_file', 'file_read')}
+
+
+class ReconciledFailure(RuntimeError):
+    """Terminal response; still requires broker and history checks."""
+
+
 class ACPError(RuntimeError):
+    pass
+
+
+class RPCFailure(ACPError):
+    def __init__(self, code):
+        self.code = code if type(code) is int and -(2**31) <= code < 2**31 else None
+        self.outcome = 'unconfirmed'
+        super().__init__(f'ACP request failed ({self.code})')
+
+
+class ACPTransportError(ACPError):
+    """Disconnected or stalled peer. Only safe to retry before prompting."""
+
+
+class PromptRejected(ACPError):
+    pass
+
+
+class PromptCancelled(ACPError):
     pass
 
 
@@ -23,20 +59,36 @@ class PromptResult(tuple):
 
 
 class ACPSession:
-    def __init__(self, command):
-        self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, command, *, native_names=(), tools=()):
+        strict = os.environ.get('MISTRAL_ACP_STRICT', 'false').strip().lower()
+        if strict not in ('true', 'false'):
+            raise ValueError('MISTRAL_ACP_STRICT must be true or false')
+        self.strict = strict == 'true'
+        self._traces = {}
+        self._native_names = frozenset(native_names)
+        self._bridge_names = frozenset(tools)
+        self._spawned = time.monotonic()
+        self.timings = {}
+        self._prompt_times = {}
+        self._closed = False
+        # Allow the Docker runner its full six-second EOF grace and TERM window.
+        self._exit_grace = 9 if command[:2] == ['docker', 'run'] else 5
+        self._proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True, bufsize=1, errors='replace')
         self._ids = itertools.count(1)
         self._pending = {}
+        self._prompt_ids = {}
         self._lock = threading.Lock()
         self._usage_ready = threading.Condition(self._lock)
         self._write_lock = threading.Lock()
         self._turn_text = {}
         self._turn_tools = {}
+        self._tool_details = {}
         self._usage_latest = {}
         self._turn_usage = {}
         self._imported = queue.Queue(maxsize=1)
         self._unusable_sessions = set()
+        self._thinking_levels = {}
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
         from vibe_bridge.stderr_diagnostics import DiagnosticSink
@@ -45,7 +97,6 @@ class ACPSession:
         self._stderr_reader.start()
 
     def _read_stderr(self):
-        import logging
         enabled = True
         while line := self._proc.stderr.readline(8192):
             if not enabled:
@@ -55,14 +106,22 @@ class ACPSession:
             except (OSError, ValueError):
                 logging.getLogger(__name__).warning('Bridge stderr diagnostics unavailable')
                 enabled = False
+        if enabled:
+            with contextlib.suppress(OSError, ValueError):
+                self._diagnostics.finish()
 
     def _send(self, data):
         with self._write_lock:
+            if self._proc.stdin.closed:
+                raise ACPTransportError('ACP process unavailable')
+            if data.get('method') == 'session/prompt':
+                with self._lock:
+                    self._prompt_ids[data['id']] = data['params']['sessionId']
             try:
                 self._proc.stdin.write(json.dumps(data) + '\n')
                 self._proc.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
-                raise ACPError('ACP process unavailable') from exc
+                raise ACPTransportError('ACP process unavailable') from exc
 
     def _read(self):
         for line in self._proc.stdout:
@@ -77,6 +136,17 @@ class ACPSession:
                 with contextlib.suppress(ACPError):
                     self._send({'jsonrpc':'2.0','id':msg['id'],
                                 'error':{'code':-32601,'message':'Client operation unavailable'}})
+                    if msg['method'] == 'session/request_permission':
+                        params = msg.get('params')
+                        if isinstance(params, dict) and isinstance(params.get('sessionId'), str):
+                            call = params.get('toolCall')
+                            call = call if isinstance(call, dict) else {}
+                            cid = call.get('toolCallId')
+                            with self._lock:
+                                trace = self._traces.get(params['sessionId'])
+                                if trace:
+                                    trace.record(cid if isinstance(cid, str) and cid else None,
+                                                 call, 'permission_refused')
             elif msg.get('method') == 'hermes/context_imported':
                 sid = msg.get('params', {}).get('sessionId')
                 if isinstance(sid,str) and sid:
@@ -105,20 +175,95 @@ class ACPSession:
                     if turn is not None:
                         if (update.get('sessionUpdate') == 'agent_message_chunk'
                                 and isinstance(content, dict) and content.get('type') == 'text'):
+                            if content.get('text') and sid in self._prompt_times:
+                                self._prompt_times[sid].setdefault('first', time.monotonic())
                             turn.append(content.get('text', ''))
                         elif update.get('sessionUpdate') in ('tool_call', 'tool_call_update'):
-                            self._record_tool_update(self._turn_tools[sid], update)
+                            calls = self._turn_tools[sid]
+                            cid = update.get('toolCallId')
+                            if not isinstance(cid, str) or not cid:
+                                cid = None
+                            before = calls.get(cid)
+                            self._record_tool_update(calls, update)
+                            self._describe_update(self._tool_details[sid], cid, before, calls[cid], update)
+                            status = update.get('status')
+                            if status not in ('completed', 'failed', 'pending', 'in_progress'):
+                                status = 'missing' if status is None else 'other'
+                            if self._traces[sid]:
+                                self._traces[sid].record(cid, update,
+                                    f"{update['sessionUpdate']} {status} {before or 'new'}>{calls[cid]}")
             elif 'id' in msg:
                 with self._lock:
+                    self._prompt_ids.pop(msg['id'], None)
                     target = self._pending.get(msg['id'])
                 if target is not None:
                     target.put(msg)
+        with contextlib.suppress(queue.Full):
+            self._imported.put_nowait(None)
         with self._lock:
             for target in self._pending.values():
-                target.put(None)
+                with contextlib.suppress(queue.Full):
+                    target.put_nowait(None)
 
     @staticmethod
-    def _record_tool_update(calls, update):
+    def _describe_update(details, cid, before, after, update):
+        # The monitor alone decides admission. Record only fixed labels, never
+        # arbitrary tool names, call IDs, arguments, output or peer errors.
+        if before in ('executed', 'unknown') and cid in details:
+            return
+        meta = update.get('_meta')
+        name = meta.get('tool_name') if isinstance(meta, dict) else None
+        if isinstance(name, str) and name.startswith('mcp_hermes.'):
+            tool = 'bridge'
+        elif name in ('file', 'edit', 'read', 'write', 'read_file', 'write_file', 'bash',
+                      'run_typescript', 'skill', 'search_tool_functions',
+                      'grep', 'glob', 'edit_file', 'list_files', 'search_replace'):
+            tool = name
+        else:
+            tool = 'missing' if name is None else 'other'
+        previous = details.get(cid)
+        if previous and previous[0] != 'missing':
+            tool = previous[0]
+        status = update.get('status')
+        if status not in ('completed', 'failed', 'pending', 'in_progress'):
+            status = 'missing' if status is None else 'other'
+        if cid is None:
+            reason = 'missing_id'
+        elif before is not None and update['sessionUpdate'] == 'tool_call':
+            reason = 'duplicate_start'
+        elif before is None and update['sessionUpdate'] == 'tool_call_update':
+            reason = 'orphan_update'
+        elif after == 'executed':
+            reason = 'executed'
+        elif after == 'native' or after in _READS:
+            reason = 'unfinished'
+        elif before in ('bridge', 'discovery', 'checkpoint'):
+            reason = 'identity_conflict'
+        elif before == 'denied' and status == 'failed' and update.get('rawOutput') is None:
+            reason = 'denial_then_failed_without_output'
+        elif status == 'failed':
+            reason = 'unconfirmed_failure'
+        else:
+            reason = 'unclassified'
+        saw_denial = after == 'denied' or (previous is not None and previous[3])
+        details[cid] = (tool, status, reason, saw_denial)
+
+    def _unsafe_summary(self, sid):
+        calls = self._turn_tools[sid]
+        counts = {state: 0 for state in ('executed', 'native', 'unknown')}
+        examples = []
+        denials = sum(detail[3] for detail in self._tool_details[sid].values())
+        for cid, state in calls.items():
+            if state in _READS:
+                state = 'native'
+            if state in counts:
+                counts[state] += 1
+                if counts[state] == 1:
+                    tool, status, reason, _ = self._tool_details[sid][cid]
+                    examples.append(f'state={state} tool={tool} status={status} reason={reason}')
+        return f'counts={counts} denials_seen={denials} ' + '; '.join(examples)
+
+    def _record_tool_update(self, calls, update):
         # Vibe 3.2.7's effect projection puts its routed name in _meta.
         cid = update.get('toolCallId')
         if not isinstance(cid, str) or not cid:
@@ -141,10 +286,21 @@ class ACPSession:
                 calls[cid] = 'bridge'
                 return
             calls[cid] = 'native'
+            for pending, (tool, effect) in _READS.items():
+                if name == tool and meta.get('effect_kind') == effect and tool in self._native_names:
+                    calls[cid] = pending
         elif cid not in calls:
             calls[cid] = 'unknown'
             return
         state = calls[cid]
+        if (state == 'denied' and update.get('status') == 'failed' and not meta
+                and update.get('rawOutput') is None and update.get('rawInput') is None):
+            calls[cid] = 'denial_echo'
+            return
+        if state in ('not_started', 'read_failed', 'denial_echo') or (state in _READS and (
+                name not in (None, _READS[state][0]) or meta.get('effect_kind') not in (None, _READS[state][1]))):
+            calls[cid] = 'unknown'
+            return
         if state == 'bridge' and name is not None and (not isinstance(name, str) or not name.startswith('mcp_hermes.')):
             calls[cid] = 'unknown'
             return
@@ -164,12 +320,22 @@ class ACPSession:
             output = update.get('rawOutput')
             error = output.get('error') if isinstance(output, dict) else None
             code = error.get('code') if isinstance(error, dict) else (output.get('code') if isinstance(output, dict) else None)
-            calls[cid] = 'denied' if code == 'tool_denied' else 'unknown'
+            # Stock 3.2.7 SkillReadHandler exits before read_materialized_skill.
+            if (state == 'skill_pending' and code in ('unknown_skill', 'invalid_arguments')
+                    and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
+                calls[cid] = 'not_started'
+            elif (state in _READS and isinstance(code, str) and code and code != 'tool_denied'
+                  and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
+                # A terminal failed lookup cannot have outstanding writes. Never
+                # generalise to shell, edits, missing identity or incomplete calls.
+                calls[cid] = 'read_failed'
+            else:
+                calls[cid] = 'denied' if code == 'tool_denied' else 'unknown'
         elif status == 'completed':
             calls[cid] = 'executed'
         elif status not in (None, 'pending', 'in_progress'):
             calls[cid] = 'unknown'
-        elif state != 'native':
+        elif state != 'native' and state not in _READS:
             calls[cid] = 'unknown'
 
     def request(self, method, params, *, timeout=45):
@@ -182,22 +348,32 @@ class ACPSession:
             try:
                 reply = response.get(timeout=timeout)
             except queue.Empty as exc:
-                raise ACPError('ACP request timed out') from exc
+                raise ACPTransportError('ACP request timed out') from exc
             if reply is None:
-                raise ACPError('ACP stream closed')
+                if self._closed:
+                    raise PromptCancelled('ACP session closed')
+                raise ACPTransportError('ACP stream closed')
             if 'error' in reply:
                 code = reply['error'].get('code') if isinstance(reply['error'], dict) else None
-                raise ACPError(f'ACP request failed ({code})')
+                if (reply.get('jsonrpc') != '2.0' or type(reply.get('id')) is not int
+                        or 'result' in reply or not isinstance(reply['error'], dict)
+                        or not isinstance(reply['error'].get('message'), str)):
+                    raise ACPError('invalid ACP response')
+                raise RPCFailure(code)
             if not isinstance(reply.get('result'), dict):
                 raise ACPError('invalid ACP response')
             return reply['result']
         finally:
             with self._lock:
+                self._prompt_ids.pop(request_id, None)
                 self._pending.pop(request_id, None)
 
     def wait_imported_session(self, *, timeout=90):
         try:
-            return self._imported.get(timeout=timeout)
+            sid = self._imported.get(timeout=timeout)
+            if sid is None:
+                raise ACPError('context import unavailable')
+            return sid
         except queue.Empty as exc:
             raise ACPError('context import unavailable') from exc
 
@@ -221,14 +397,48 @@ class ACPSession:
     def select_option(self, sid, config_id, value):
         result = self.request('session/set_config_option', {'sessionId':sid, 'configId':config_id, 'value':value})
         options = result.get('configOptions', [])
-        if not any(o.get('id') == config_id and o.get('currentValue') == value for o in options):
+        if not isinstance(options, list) or not all(isinstance(o, dict) for o in options):
+            raise ACPError('invalid session options')
+        confirmed = [o.get('currentValue') for o in options if o.get('id') == config_id]
+        # Stock Vibe 3.2.7 returns the canonical ID for this exact alias.
+        nano_alias = (config_id == 'model' and value == 'mistral-5-nano'
+                      and confirmed == ['mistral-5-0-nano'])
+        if confirmed != [value] and not nano_alias:
             raise ACPError('requested session option was not confirmed')
+        # Model selection invalidates any previous model's capabilities. Some
+        # peers return just the changed option on subsequent mode switches.
+        thinking = [o for o in options if o.get('id') == 'thinking']
+        if config_id == 'model':
+            self._thinking_levels.pop(sid, None)
+        if thinking and config_id != 'thinking':
+            levels = thinking[0].get('options')
+            if len(thinking) != 1 or not isinstance(levels, list):
+                raise ACPError('invalid thinking options')
+            self._thinking_levels[sid] = {item['value'] for item in levels
+                if isinstance(item, dict) and isinstance(item.get('value'), str)
+                and not item.get('disabled')}
+
+    def select_thinking(self, sid, effort, *, fallback=()):
+        levels = self._thinking_levels.get(sid, fallback)
+        ladder = ('low', 'medium', 'high', 'max')
+        if effort not in ladder:
+            raise ACPError('unknown reasoning effort')
+        for level in reversed(ladder[:ladder.index(effort) + 1]):
+            if level in levels:
+                self.select_option(sid, 'thinking', level)
+                return
+        raise ACPError('no supported thinking level at or below requested effort')
 
     def select_model(self, sid, model):
         self.select_option(sid, 'model', model)
 
     def prompt(self, sid, text, *, timeout=180):
         blocks = image_content_blocks(text)
+        # Inspect only the current prompt, never rewrite it or scan history.
+        prefix = ''.join(b['text'] for b in blocks if b['type'] == 'text').lstrip()
+        if prefix.startswith('/') or (prefix.startswith('$') and len(prefix) > 1
+                                      and (prefix[1].isalpha() or prefix[1] == '_')):
+            raise PromptRejected('Vibe command and skill prompts are not allowed')
         with self._lock:
             if sid in self._turn_text:
                 raise ACPError('a prompt is already active for this session')
@@ -236,15 +446,34 @@ class ACPSession:
                 raise ACPError('session cannot be reused after an incomplete turn')
             chunks = []
             self._turn_text[sid] = chunks
+            self._prompt_times[sid] = {'start': time.monotonic()}
             self._turn_tools[sid] = {}
+            self._tool_details[sid] = {}
+            self._traces[sid] = (PromptTrace(self._prompt_times[sid]['start'],
+                                             self._native_names, self._bridge_names)
+                                 if _LOG.isEnabledFor(logging.DEBUG) else None)
             baseline = self._usage_latest.get(sid)
             self._turn_usage[sid] = []
+        diagnostic = failure = None
         try:
             result = self.request('session/prompt', {'sessionId':sid, 'prompt':blocks}, timeout=timeout)
             with self._usage_ready:
-                if any(state not in ('denied', 'bridge', 'checkpoint', 'discovery')
+                if sid in self._unusable_sessions or result.get('stopReason') == 'cancelled':
+                    raise PromptCancelled('ACP prompt cancelled')
+                if any(state not in _SAFE_STATES
                        for state in self._turn_tools[sid].values()):
+                    diagnostic = self._unsafe_summary(sid)
                     raise ACPError('native tool execution or unconfirmed outcome')
+                states = self._turn_tools[sid].values()
+                anomaly = None
+                if 'denial_echo' in states:
+                    anomaly = 'denial_echo'
+                elif 'read_failed' in states:
+                    anomaly = 'lookup'
+                if anomaly and self.strict:
+                    raise ReconciledFailure('strict_' + anomaly)
+                if result.get('stopReason') in ('max_tokens', 'max_turn_requests'):
+                    raise ReconciledFailure('incomplete_stop')
                 usage = result.get('usage')
                 context = None
                 if baseline and isinstance(usage, dict):
@@ -261,37 +490,100 @@ class ACPSession:
                             if remaining <= 0:
                                 break
                             self._usage_ready.wait(remaining)
-                return PromptResult(''.join(chunks), result.get('stopReason'), usage, context)
-        except BaseException:
+                answer = ''.join(chunks)
+                if result.get('stopReason') != 'end_turn' or not answer.strip():
+                    failure = 'incomplete_stop' if result.get('stopReason') != 'end_turn' else 'empty_response'
+                    site = 'acp_session:prompt'
+                elif anomaly:
+                    failure, site = anomaly + '_recovered', 'acp_session:prompt'
+                return PromptResult(answer, result.get('stopReason'), usage, context)
+        except BaseException as exc:
             # ACP updates carry session IDs, not turn IDs: a late chunk cannot
             # safely be distinguished from a new turn on the same session.
             with self._lock:
+                if isinstance(exc, RPCFailure):
+                    if self._closed or sid in self._unusable_sessions:
+                        exc.outcome = 'cancelled'
+                    elif any(state not in _SAFE_STATES
+                             for state in self._turn_tools[sid].values()):
+                        diagnostic = self._unsafe_summary(sid)
+                        exc.outcome = 'unsafe_tool'
+                    else:
+                        exc.outcome = 'clean'
                 self._unusable_sessions.add(sid)
+                if isinstance(exc, RPCFailure):
+                    failure = f'RPCFailure:{exc.code}:{exc.outcome}'
+                elif isinstance(exc, ReconciledFailure):
+                    failure = exc.args[0]
+                else:
+                    failure = next((cls.__name__ for cls in (PromptCancelled, ACPTransportError,
+                                   ACPError, TimeoutError, OSError, ValueError, TypeError)
+                                   if isinstance(exc, cls)), 'unexpected')
+                site = failure_site(exc)
             raise
         finally:
             with self._lock:
+                times = self._prompt_times.pop(sid)
+                start = times['start']
+                self.timings.update(setup_ms=round((start-self._spawned)*1000),
+                                    prompt_ms=round((time.monotonic()-start)*1000),
+                                    ttft_ms=round((times['first']-start)*1000) if 'first' in times else None)
                 self._turn_text.pop(sid, None)
-                self._turn_tools.pop(sid, None)
+                calls = self._turn_tools.pop(sid)
+                details = self._tool_details.pop(sid)
+                trace = self._traces.pop(sid)
                 self._turn_usage.pop(sid, None)
+            if failure:
+                summary = 'unsafe_tool ' + diagnostic if diagnostic else 'prompt'
+                log = _LOG.info if failure.endswith('_recovered') else _LOG.warning
+                log('ACP %s outcome=%s strict=%s trace=%s',
+                    summary, failure, self.strict,
+                    f'{self._proc.pid}.{trace.serial}' if trace else 'off')
+                if trace:
+                    trace.emit(_LOG, self._proc.pid, summary, site, failure, calls, details,
+                               self._diagnostics.directory)
 
     def close(self):
-        if self._proc.stdin:
+        closing = time.monotonic()
+        # Only turn teardown closes the transport. Serialize cancel and EOF
+        # with prompt writes; ordinary request cleanup leaves parked tools alone.
+        with self._write_lock:
+            if self._closed:
+                return
+            self._closed = True
+            with self._lock:
+                active = tuple(self._prompt_ids.values())
+                self._prompt_ids.clear()
+                self._unusable_sessions.update(active)
+            for sid in active:
+                notification = {'jsonrpc':'2.0', 'method':'session/cancel', 'params':{'sessionId':sid}}
+                with contextlib.suppress(OSError, ValueError):
+                    self._proc.stdin.write(json.dumps(notification) + '\n')
+                    self._proc.stdin.flush()
             with contextlib.suppress(OSError):
                 self._proc.stdin.close()
+        # The private process group can outlive its leader and hold both pipes.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._proc.wait(timeout=self._exit_grace)
         try:
-            self._proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self._proc.terminate()
-            try:
+            os.killpg(self._proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        else:
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 self._proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self._proc.kill(); self._proc.wait()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self._proc.pid, signal.SIGKILL)
+        self._proc.wait()
         self._reader.join(timeout=2)
         self._stderr_reader.join(timeout=2)
         if self._proc.stdout:
             self._proc.stdout.close()
         if self._proc.stderr:
             self._proc.stderr.close()
+        self.timings.setdefault('setup_ms', round((closing-self._spawned)*1000))
+        self.timings['cleanup_ms'] = round((time.monotonic()-closing)*1000)
+        logging.getLogger(__name__).info('ACP session exit=%s timings=%s', self._proc.returncode, self.timings)
 
     def __enter__(self):
         return self

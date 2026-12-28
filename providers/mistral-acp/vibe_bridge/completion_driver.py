@@ -1,4 +1,5 @@
 """Experimental one-turn OpenAI-shape adapter: structured broker calls only."""
+import hashlib
 import json
 import queue
 import secrets
@@ -9,6 +10,13 @@ from types import SimpleNamespace
 from vibe_bridge.broker import BridgeError
 from vibe_bridge.tool_identity import tool_call_identity
 from vibe_bridge.timeout_policy import TurnTimeouts
+
+
+# The classifier may offer these to Hermes only after the driver verifies
+# the current tool history and closes broker admission.
+RECONCILED_FAILURES = frozenset({
+    'internal_rpc', 'empty_response', 'strict_lookup', 'strict_denial_echo', 'incomplete_stop',
+})
 
 
 class DriverError(RuntimeError):
@@ -35,6 +43,7 @@ class CompletionDriver:
         self._started = False
         self._pending = None
         self._pending_wire = None
+        self._completed = []
         self._done = False
         self._turn_started = None
         self._model_started = None
@@ -43,10 +52,60 @@ class CompletionDriver:
 
     def _run(self, text):
         try:
-            self._finished.put(('ok', self.session.prompt(
-                self.sid, text, timeout=self._timeouts.turn)))
+            result = self.session.prompt(self.sid, text, timeout=self._timeouts.turn)
+            answer, stop = result
+            if stop == 'end_turn' and isinstance(answer, str) and not answer.strip():
+                self._finished.put(('error', ('empty_response', 'end_turn', 'no_text')))
+            else:
+                self._finished.put(('ok', result))
         except Exception as exc:
-            self._finished.put(('error', type(exc).__name__))
+            from vibe_bridge.acp_session import PromptCancelled, PromptRejected
+            failure = ('rejected' if isinstance(exc, PromptRejected) else
+                       'cancelled' if isinstance(exc, PromptCancelled) else 'prompt_uncertain')
+            # Never forward peer text, arbitrary exception messages or tracebacks.
+            from vibe_bridge.acp_session import ACPError, ACPTransportError
+            known = (ACPError, ACPTransportError, PromptCancelled, PromptRejected,
+                     ValueError, TypeError, KeyError, RuntimeError, OSError, TimeoutError)
+            cause = type(exc).__name__ if type(exc) in known else 'other'
+            reasons = {'ACP request timed out': 'timeout', 'ACP stream closed': 'eof',
+                       'ACP process unavailable': 'disconnect', 'invalid ACP response': 'invalid_reply',
+                       'native tool execution or unconfirmed outcome': 'unsafe_tool'}
+            reason = 'other'
+            if type(exc) in (ACPError, ACPTransportError) and len(exc.args) == 1 and type(exc.args[0]) is str:
+                reason = reasons.get(exc.args[0], 'other')
+            from vibe_bridge.acp_session import RPCFailure, ReconciledFailure
+            if isinstance(exc, ReconciledFailure):
+                failure = reason = exc.args[0]
+                cause = 'terminal'
+            if isinstance(exc, RPCFailure):
+                cause, reason = 'RPCFailure', f'code={exc.code}, outcome={exc.outcome}'
+                if exc.code == -32800 or exc.outcome == 'cancelled':
+                    failure = 'cancelled'
+                elif exc.code == -32603 and exc.outcome == 'clean':
+                    failure = 'internal_rpc'
+            self._finished.put(('error', (failure, cause, reason)))
+
+    def _history_complete(self, messages):
+        # Check the actual current-turn suffix, not just the last tool ID.
+        if self._recovery_prompt is not None or self._pending is not None:
+            return False
+        start = len(messages) - 2 * len(self._completed)
+        if start < 1 or not isinstance(messages[start - 1], dict) or messages[start - 1].get('role') != 'user':
+            return False
+        try:
+            for index, (wire, identity, digest) in enumerate(self._completed):
+                offset = start + 2 * index
+                assistant, result = messages[offset:offset + 2]
+                call, = assistant['tool_calls']
+                fn = call['function']
+                if (assistant['role'] != 'assistant' or call['id'] != wire or call['type'] != 'function'
+                        or tool_call_identity(fn['name'], fn['arguments']) != identity
+                        or result['role'] != 'tool' or result['tool_call_id'] != wire
+                        or hashlib.sha256(result['content'].encode()).digest() != digest):
+                    return False
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+        return True
 
     def _deadline(self):
         deadlines = [self._turn_started + self._timeouts.turn]
@@ -97,6 +156,8 @@ class CompletionDriver:
                 self.broker.resolve(self._pending, matches[0]['content'])
             except BridgeError as exc:
                 raise DriverError('tool call expired') from exc
+            self._completed.append((self._pending_wire, self._pending_identity,
+                                    hashlib.sha256(matches[0]['content'].encode()).digest()))
             self._pending = None
             self._tool_started = None
             self._model_started = time.monotonic()
@@ -112,9 +173,20 @@ class CompletionDriver:
             if kind is not None:
                 self._done = True
                 if kind != 'ok':
-                    raise DriverError('ACP prompt failed: ' + value)
+                    failure, cause, reason = value
+                    if failure in RECONCILED_FAILURES:
+                        if not self._history_complete(messages):
+                            failure = 'prompt_uncertain'
+                            reason += ', incomplete_history'
+                        elif not self.broker.seal_if_idle():
+                            failure = 'prompt_uncertain'
+                            reason += ', broker_interrupted_or_busy'
+                    error = DriverError(f'ACP prompt failed: {failure} ({cause}, {reason}, '
+                                        f'completed_tools={len(self._completed)})')
+                    error.acp_failure = failure
+                    raise error
                 text, reason = value
-                if reason != 'end_turn':
+                if reason != 'end_turn' or not isinstance(text, str):
                     raise DriverError('ACP prompt stopped without completing')
                 return self._completion(model, text, None, stream, usage=getattr(value, 'usage', None),
                                         context_tokens=getattr(value, 'context_tokens', None),
@@ -133,6 +205,7 @@ class CompletionDriver:
             if not self.broker.on_cancel(call.id, self._interrupt_owner):
                 continue
             self._pending = call.id
+            self._pending_identity = tool_call_identity(call.name, call.arguments)
             self._pending_wire = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(9))
             self._model_started = None
             self._tool_started = time.monotonic()

@@ -4,6 +4,7 @@ Never persist arbitrary subprocess output: it can contain credentials or convers
 Only fixed allowlisted classifications leave memory.
 """
 import base64
+from collections import deque
 import datetime
 import json
 import os
@@ -34,8 +35,8 @@ class DiagnosticSink:
         self.directory=Path(get_hermes_home())/'storage'/'hermes-vibe-bridge'/'diagnostics'
         self.path=None
         self.count=0
+        self.tail=deque(maxlen=16)
     def record(self,line):
-        if self.count>=_MAX_EVENTS:return
         source,kind,reason,size,filename,line_number=classify(line)
         if self.path is None:
             self.directory.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -55,6 +56,16 @@ class DiagnosticSink:
                 except FileNotFoundError:pass
             self.path=self.directory/('stderr-'+uuid.uuid4().hex+'.jsonl')
         event={'time':datetime.datetime.now(datetime.UTC).isoformat(),'source':source,'exception':kind,'reason':reason,'bytes_observed':size,'file':filename,'line':line_number}
+        if self.count >= _MAX_EVENTS - self.tail.maxlen:
+            self.tail.append(event)
+        else:
+            self._write(event)
+
+    def finish(self):
+        while self.tail:
+            self._write(self.tail.popleft())
+
+    def _write(self,event):
         flags=os.O_WRONLY|os.O_APPEND|os.O_CREAT|getattr(os,'O_NOFOLLOW',0)
         fd=os.open(self.path,flags,0o600)
         with os.fdopen(fd,'a',encoding='utf-8') as f:f.write(json.dumps(event,separators=(',',':'))+'\n')

@@ -13,7 +13,7 @@ class ContextSession:
     recovery_prompt: str | None = None
     recovered_tool_calls: tuple = ()
 
-def container_session_factory(*, project, vibe, python, sockets, credential, tools, mcp_servers, native_names=(), timeouts=None):
+def container_session_factory(*, project, vibe, python, sockets, credential, tools, mcp_servers, native_names=(), timeouts=None, scratch=None):
     """Bind the exact staged system/history into a fresh restricted runner."""
     def launch(messages, model):
         def command(files):
@@ -21,12 +21,14 @@ def container_session_factory(*, project, vibe, python, sockets, credential, too
                 credential=credential,tools=tools,native_names=native_names,system_prompt_file=files.system_path,
                 history_file=files.history_path)
         return open_context_session(messages,command_factory=command,cwd='/tmp/work',
-                                    mcp_servers=mcp_servers,model=model)
+                                    mcp_servers=mcp_servers,model=model,scratch=scratch,
+                                    native_names=native_names, tools=tools)
     return launch
 
 
 @contextmanager
-def open_context_session(messages, *, command_factory, cwd, mcp_servers, model):
+def open_context_session(messages, *, command_factory, cwd, mcp_servers, model, scratch=None,
+                         native_names=(), tools=()):
     """Launch a fresh Vibe process, import exact history, and select its profile.
 
     The factory must launch our container runner with both ContextFiles paths as
@@ -40,9 +42,9 @@ def open_context_session(messages, *, command_factory, cwd, mcp_servers, model):
     has_image=any(block['type']=='image' for content in image_content if isinstance(content,(str,list)) for block in image_content_blocks(content))
     if has_image and model != 'mistral-5-0-flash':
         raise ContextError('image support is not verified for the selected model')
-    with ContextFiles(context) as files:
+    with ContextFiles(context, scratch=scratch) as files:
         command=command_factory(files)
-        with ACPSession(command) as session:
+        with ACPSession(command, native_names=native_names, tools=tools) as session:
             sid=session.wait_imported_session()
             session.initialize()
             session.load(cwd,sid,mcp_servers)

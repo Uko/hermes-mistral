@@ -36,6 +36,7 @@ class Bridge:
         self._requests = {}
         self._cancelled_before_registration = set()
         self._cancellation_overflow = False
+        self._interrupted = False
         self._closed = False
 
     def call(self, name, arguments, *, timeout, session=None, request_id=None):
@@ -63,6 +64,8 @@ class Bridge:
             if not item.done.wait(timeout):
                 with self._lock:
                     expired = self._pending.pop(item.call.id, None)
+                    if expired is not None:
+                        self._interrupted = True
                 if expired is not None:
                     try:
                         if expired.on_cancel is not None:
@@ -77,8 +80,17 @@ class Bridge:
                 if key is not None and self._requests.get(key) == item.call.id:
                     del self._requests[key]
 
+    def seal_if_idle(self):
+        """Atomically block late calls before handing control to another provider."""
+        with self._lock:
+            if self._closed or self._pending or self._interrupted:
+                return False
+            self._closed = True
+            return True
+
     def cancel_call(self, call_id):
         with self._lock:
+            self._interrupted = True
             item = self._pending.pop(call_id, None)
             if item is None:
                 return False
@@ -94,6 +106,7 @@ class Bridge:
             return False
         key = (session, type(request_id), request_id)
         with self._lock:
+            self._interrupted = True
             call_id = self._requests.get(key)
             if call_id is None:
                 if len(self._cancelled_before_registration) >= 4096 and key not in self._cancelled_before_registration:

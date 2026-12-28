@@ -79,6 +79,20 @@ class ProviderTurn:
                 self._driver=LazyContextDriver(services.broker,services.session_factory,
                     interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
             return self._driver.create(**kwargs)
+        except Exception as exc:
+            from vibe_bridge.acp_session import ACPTransportError
+            # Once a prompt worker exists, even a lost first byte is ambiguous.
+            # A parked tool resume belongs to that same prompt.
+            if self._closed:
+                exc.acp_failure = 'cancelled'
+            elif not hasattr(exc, 'acp_failure'):
+                if self._driver is not None and self._driver.prompt_started:
+                    exc.acp_failure = 'prompt_uncertain'
+                elif isinstance(exc, ACPTransportError):
+                    exc.acp_failure = 'setup_transport'
+                else:
+                    exc.acp_failure = 'setup'
+            raise
         finally:
             self._create_lock.release()
     def close(self):

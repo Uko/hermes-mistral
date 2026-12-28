@@ -1,0 +1,139 @@
+import json
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+from test_acp_session import EVENT_PEER
+from vibe_bridge.acp_session import ACPSession
+from vibe_bridge.broker import Bridge
+from vibe_bridge.completion_driver import CompletionDriver, DriverError
+from vibe_bridge.provider_profile import register
+from agent.error_classifier import classify_api_error
+
+
+def failed(name='skill', effect='skill', code='skill_read_failed'):
+    return dict(sessionUpdate='tool_call', toolCallId='a', status='failed',
+                _meta=dict(tool_name=name, effect_kind=effect),
+                rawOutput={'error': {'code': code, 'message': 'PRIVATE'}})
+
+
+class Modes(unittest.TestCase):
+    def exercise(self, events, strict, expect, stop='end_turn'):
+        peer = EVENT_PEER.replace('end_turn', stop)
+        reply = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='done'))
+        broker = Bridge([])
+        self.addCleanup(broker.close)
+        profile = register()
+        with patch.dict(os.environ, MISTRAL_ACP_STRICT=str(strict).lower()), ACPSession(
+                [sys.executable, '-u', '-c', peer, json.dumps(events+[reply])],
+                native_names=['skill','bash','read_file']) as session:
+            driver = CompletionDriver(broker, session, 's', context_guard=lambda *args: True)
+            def run():
+                return driver.create(model='m', messages=[{'role':'user','content':'hi'}])
+            if expect == 'answer':
+                self.assertEqual(run().choices[0].message.content, 'done')
+            else:
+                with self.assertRaises(DriverError) as caught:
+                    run()
+                verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
+                self.assertEqual(verdict.should_fallback, expect == 'switch')
+                self.assertFalse(verdict.retryable)
+
+    def test_modes(self):
+        for strict in (True, False):
+            for event in [failed(), failed(code='unrecognised'), failed('read_file','file_read')]:
+                with self.subTest(strict=strict, event=event):
+                    self.exercise([event], strict, 'switch' if strict else 'answer')
+            for event in [failed('bash','shell'), dict(failed(),status='completed'),
+                          dict(failed(),status='in_progress'), dict(failed(),toolCallId=None)]:
+                self.exercise([event], strict, 'block')
+            self.exercise([failed(code='tool_denied')], strict, 'answer')
+            self.exercise([], strict, 'switch', 'max_tokens')
+            self.exercise([], strict, 'block', 'cancelled')
+    def test_debug_on_info_host(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(os.environ, HOME=root, HERMES_HOME=root, MISTRAL_ACP_LOG_LEVEL='DEBUG')
+            code = """
+import hermes_logging as h
+h.setup_logging(mode='gateway')
+from test_provider_modes import Modes, failed
+Modes().exercise([failed()], True, 'switch')
+h.flush_log_queue()
+h.drain_log_queue()
+"""
+            subprocess.run([sys.executable, '-B', '-c', code], env=env, check=True, timeout=45)
+            logs = (Path(root)/'logs/agent.log').read_text()
+            self.assertIn('strict_lookup', logs)
+            self.assertNotIn('error.code=skill_read_failed', logs)
+            paths = list((Path(root)/'storage/hermes-vibe-bridge/diagnostics').glob('acp-*.log'))
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(paths[0].stat().st_mode & 0o777, 0o600)
+            text = paths[0].read_text()
+            self.assertIn('error.code=skill_read_failed', text)
+            self.assertNotIn('PRIVATE', text+logs)
+    def test_switch_resumes_after_tool(self):
+        from types import SimpleNamespace
+        from run_agent import AIAgent
+        from tools.registry import registry
+        register()
+        calls, resumed = [], []
+        name = 'probe_clock'
+        schema = dict(name=name, description='Fixture clock', parameters=dict(type='object', properties={}))
+        registry.register(name=name, toolset='acp_test', schema=schema,
+                          handler=lambda args, **kw: calls.append(args) or 'MIDDAY')
+        self.addCleanup(lambda: registry.deregister(name))
+        broker = Bridge([name])
+        self.addCleanup(broker.close)
+        class Peer(ACPSession):
+            def request(self, *args, **kw):
+                broker.call(name, {}, timeout=10)
+                return super().request(*args, **kw)
+        with patch.dict(os.environ, MISTRAL_ACP_STRICT='true'):
+            peer = self.enterContext(Peer([sys.executable, '-u', '-c', EVENT_PEER,
+                                          json.dumps([failed()])], native_names=['skill']))
+        def respond(**kw):
+            resumed.append(kw['messages'])
+            return CompletionDriver._completion('mistral-5-flash', 'MIDDAY', None, kw.get('stream'))
+        backup = SimpleNamespace(base_url='https://example.invalid/v1', api_key='synthetic',
+                                 close=lambda:None, chat=SimpleNamespace(completions=SimpleNamespace(create=respond)))
+        with (patch('tools.schemas.get_tool_definitions',return_value=[dict(type='function',function=schema)]),
+              patch('tools.schemas.check_toolset_requirements',return_value={}),
+              patch('agent.process_bootstrap.OpenAI'),
+              patch('hermes_cli.plugins.discover_plugins',return_value=None),
+              patch('agent.auxiliary_client.resolve_provider_client', return_value=(backup,'mistral-5-flash'))):
+            agent = AIAgent(api_key='synthetic',base_url='https://example.invalid/v1',
+                            model='mistral-5-0-flash',quiet_mode=True,
+                            skip_context_files=True,skip_memory=True,enabled_toolsets=['acp_test'],max_iterations=4)
+            agent._fallback_chain = [{'provider':'mistral-api','model':'mistral-5-flash'}]
+            driver = CompletionDriver(broker, peer, 's', context_guard=lambda *a:True, interrupt_owner=lambda:None)
+            agent.provider = agent.requested_provider = 'mistral-acp'
+            agent.client = driver
+            agent._create_request_openai_client = lambda **kw: backup if agent.provider=='mistral-api' else driver
+            result = agent.run_conversation('Use the probe clock.')
+        self.assertEqual(calls,[{}], str(result.get('error'))[:180])
+        self.assertEqual(len(resumed),1, str(result.get('error'))[:180])
+        self.assertEqual([row['content'] for row in resumed[0] if row['role']=='tool'],['MIDDAY'])
+        self.assertIn('MIDDAY',result['final_response'])
+
+    def test_denial_echo(self):
+        denial = failed('bash','shell','tool_denied')
+        echo = dict(sessionUpdate='tool_call_update', toolCallId='a', status='failed')
+        for strict in (False, True):
+            self.exercise([denial,echo],strict,'switch' if strict else 'answer')
+            self.exercise([denial,dict(echo,status='completed')],strict,'block')
+            self.exercise([denial,dict(echo,_meta={'tool_name':'edit'})],strict,'block')
+
+    def test_pre_prompt_failure_allows_switch(self):
+        from vibe_bridge.provider_turn import ProviderTurn
+        profile = register()
+        def setup(tools):
+            raise RuntimeError('setup failed')
+        with self.assertRaises(RuntimeError) as caught:
+            ProviderTurn(None, services_factory=setup).create(model='m', messages=[])
+        verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
+        self.assertTrue(verdict.should_fallback)
+        self.assertFalse(verdict.retryable)

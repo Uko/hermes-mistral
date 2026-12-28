@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from providers.base import ProviderProfile
 from vibe_bridge.provider_client import ProviderClient
+from vibe_bridge.completion_driver import RECONCILED_FAILURES
 from vibe_bridge.provider_turn import ProviderTurn
 from vibe_bridge.provider_services import turn_services
 
@@ -16,17 +17,39 @@ def load_settings(profile_home):
     return settings
 
 
+def classify_acp_error(error, **context):
+    failure = getattr(error, 'acp_failure', None)
+    transient = failure == 'setup_transport'
+    messages = {
+        'internal_rpc': 'Mistral Vibe reported an internal error.',
+        'strict_denial_echo': 'Mistral ACP strict mode rejected a duplicate denial update.',
+        'strict_lookup': 'Mistral ACP strict mode rejected a failed lookup.',
+        'incomplete_stop': 'Mistral stopped before completing the response.',
+        'empty_response': 'Mistral Vibe returned no answer.',
+        'setup': 'Mistral Vibe bridge setup failed before prompting. Check the bridge configuration and logs.',
+        'setup_transport': 'Mistral Vibe bridge lost its connection during setup.',
+        'rejected': 'Mistral Vibe bridge declined this prompt. Use plain text rather than a Vibe command.',
+        'cancelled': 'Mistral Vibe bridge stopped this turn. Check any actions already started.',
+        'prompt_uncertain': 'Mistral Vibe could not confirm the outcome of this turn.',
+    }
+    if failure not in messages:
+        return None
+    return {'reason': 'timeout' if transient else 'unknown',
+            'retryable': transient,
+            'should_fallback': transient or failure == 'setup' or failure in RECONCILED_FAILURES,
+            'should_rotate_credential': False,
+            'error_context': {'acp_failure': failure, 'display_message': messages[failure]}}
+
+
 class VibeBridgeProfile(ProviderProfile):
     def build_api_kwargs_extras(self, *, reasoning_config=None, model=None, **context):
         from agent import reasoning_effort
-        from vibe_bridge.lazy_driver import MISTRAL5_MODELS, MISTRAL5_LEVELS
-        if model not in MISTRAL5_MODELS:
-            return {}, {}
         requested = reasoning_effort.requested_effort(reasoning_config)
         if requested in (None, 'none'):
             return {}, {}
-        effort = reasoning_effort.clamp_effort(requested, MISTRAL5_LEVELS, {'xhigh': 'max'})
-        return {}, {'reasoning_effort': effort} if effort in MISTRAL5_LEVELS else {}
+        # Preserve medium until the selected session advertises its levels.
+        effort = {'minimal':'low', 'xhigh':'max', 'ultra':'max', 'persistent':'max'}.get(requested, requested)
+        return {}, {'reasoning_effort': effort}
 
     def _model_catalog(self, timeout=8.0):
         import hashlib
@@ -137,6 +160,7 @@ def register():
     from providers import register_provider
     profile=VibeBridgeProfile(
         name='mistral-acp',
+        classify_api_error=classify_acp_error,
         display_name='Mistral Vibe (Hermes bridge)',
         description='Mistral through the Vibe client with Hermes-owned tools',
         auth_type='api_key',

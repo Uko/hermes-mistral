@@ -52,7 +52,8 @@ def image_content_blocks(content):
 
 class ContextFiles:
     """Private, disposable staging; keep alive while bind mounts are in use."""
-    def __init__(self, context):
+    def __init__(self, context, *, scratch=None):
+        self._scratch = scratch
         if not isinstance(context, Context):
             raise ContextError('validated context required')
         self.context = copy.deepcopy(context)
@@ -62,7 +63,7 @@ class ContextFiles:
         import os
         import tempfile
         from pathlib import Path
-        self._directory = tempfile.TemporaryDirectory(prefix='vibe-context-')
+        self._directory = tempfile.TemporaryDirectory(prefix='vibe-context-', dir=self._scratch)
         root = Path(self._directory.name)
         self.system_path, self.history_path = str(root/'system'), str(root/'history.json')
         try:

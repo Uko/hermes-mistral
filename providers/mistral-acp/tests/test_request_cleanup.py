@@ -12,6 +12,65 @@ class _Turn:
         self.shutdown_calls += 1
 
 
+class WireCancelTests(unittest.TestCase):
+    def test_cancel_notifies_active_peer_before_eof(self):
+        import json, sys, tempfile, time
+        from pathlib import Path
+        from contextlib import contextmanager
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from vibe_bridge.acp_session import ACPSession
+        from vibe_bridge.broker import Bridge
+        from vibe_bridge.completion_driver import DriverError
+        from vibe_bridge.provider_profile import VibeBridgeProfile
+
+        peer = """
+import sys, json, pathlib
+prompt = json.loads(sys.stdin.readline())
+path = pathlib.Path(sys.argv[1])
+path.touch()
+path.write_text(sys.stdin.read())
+"""
+        @contextmanager
+        def services(tools, **kwargs):
+            broker = Bridge([])
+            @contextmanager
+            def launch(rows, model):
+                with ACPSession([sys.executable, '-u', '-c', peer, str(path)]) as session:
+                    yield SimpleNamespace(session=session, sid='bound', guard=lambda *args: True)
+            try:
+                yield SimpleNamespace(broker=broker, session_factory=launch)
+            finally:
+                broker.close()
+
+        profile = VibeBridgeProfile(name='mistral-vibe-bridge', base_url='https://vibe-bridge.invalid/v1', strict_client=True)
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool, \
+                patch.object(VibeBridgeProfile, 'resolve_api_key_secret', return_value=('synthetic','test')), \
+                patch('vibe_bridge.provider_profile.load_settings', return_value={}), \
+                patch.object(CleanNoToolClient, '_services', side_effect=services):
+            path = Path(tmp)/'wire'
+            client = profile.create_client()
+            future = pool.submit(client.create, model='m', messages=[{'role':'user','content':'go'}])
+            try:
+                deadline = time.monotonic()+5
+                while not path.exists() and not future.done() and time.monotonic()<deadline:
+                    time.sleep(.01)
+                if future.done():
+                    future.result()
+                self.assertTrue(path.exists())
+                client.close()
+                self.assertFalse(future.done())
+            finally:
+                client.cancel()
+            client.cancel()
+            with self.assertRaises(DriverError) as caught:
+                future.result(timeout=3)
+            self.assertEqual(getattr(caught.exception, 'acp_failure', None), 'cancelled')
+            self.assertEqual([json.loads(line) for line in path.read_text().splitlines()],
+                [{'jsonrpc':'2.0','method':'session/cancel','params':{'sessionId':'bound'}}])
+
+
 class RequestCleanupTests(unittest.TestCase):
     def setUp(self):
         self.client = CleanNoToolClient(

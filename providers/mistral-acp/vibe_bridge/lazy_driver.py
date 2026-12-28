@@ -40,8 +40,9 @@ class LazyContextDriver:
                 # The factory has selected the model. Configure only this session,
                 # once, before the first prompt and never on parked tool resumes.
                 effort = kwargs.get('reasoning_effort')
-                if model in MISTRAL5_MODELS and effort in MISTRAL5_LEVELS:
-                    bound.session.select_option(bound.sid, 'thinking', effort)
+                if effort not in (None, 'none'):
+                    fallback = MISTRAL5_LEVELS if model in MISTRAL5_MODELS else ()
+                    bound.session.select_thinking(bound.sid, effort, fallback=fallback)
                 self._model=model
                 from agent.model_metadata import estimate_request_tokens_rough
                 initial_estimate = estimate_request_tokens_rough(messages, tools=kwargs.get('tools'))
@@ -53,6 +54,10 @@ class LazyContextDriver:
             return self._driver.create(model=model,messages=messages,stream=stream,**kwargs)
         finally:
             self._create_lock.release()
+
+    @property
+    def prompt_started(self):
+        return self._driver is not None and self._driver._started
 
     def close(self):
         """A per-request Hermes client close must not kill the parked turn."""

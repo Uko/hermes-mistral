@@ -21,6 +21,99 @@ python = "/absolute/path/to/python-3.14.5"
 
 Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The provider can also resolve a credential from the `mistral-api` pool. Never put credentials in this repository or in the TOML file. Reload Hermes and select `mistral-acp` explicitly. Model discovery is separate from inference and billing.
 
+## ACP turn behavior
+
+- The bridge reads `thinking` choices after model selection. It requests the nearest advertised level at or below the mapped effort (`minimal` → `low`, `xhigh`/`ultra`/`persistent` → `max`). If choices are absent, only the known Mistral 5 Flash/Nano aliases have a fallback (`low`, `high`, `max`). An explicit effort requires a safe match and confirmation before prompting. Unset, disabled or `none` leaves Vibe's default unchanged.
+- After leading whitespace, `/` and `$` followed by a letter or underscore are reserved for Vibe commands and skills. Start with explanatory text to discuss a path or invocation literally. The bridge does not rewrite prompts.
+- Cancelling a turn sends a best-effort ACP `session/cancel` for outstanding prompts before closing the transport. Ordinary request cleanup does not interrupt a parked tool call.
+
+## Recovery and diagnostics
+
+The registered provider reports `acp_failure` to Hermes. `setup_transport`
+(a disconnect or stall before prompting) permits retry and fallback. Other
+setup failures allow a switch without retry. After prompting, internal RPC
+errors (`-32603`), token/turn limits, blank `end_turn` responses and strict
+mode anomalies permit fallback **without retry** only
+when the ACP tool monitor reports no unsafe outcome, all current tool calls
+and results match the history, and the broker can close admission while idle
+without a prior interruption. Hermes continues from that history; the bridge
+does not reissue tools or prevent a new model from requesting another action.
+
+Unknown prompt outcomes (including EOF), cancellation, rejected prompts,
+and incomplete recovery histories do not authorize replay. No classification
+requests credential rotation. Check side effects before resubmitting. These
+hints require Hermes's provider classification hook. Prompt worker errors
+report bounded categories, numeric RPC codes when available and a completed
+tool count, not arbitrary peer messages or exception text.
+
+The completion client raises on failure (including streaming requests); it
+never turns an empty answer into a successful stop. Hermes owns fallback and
+user-facing error handling.
+
+### Strictness (ACP only)
+
+Set `MISTRAL_ACP_STRICT` in the Hermes process environment. Accepted values
+are `true` and `false` (default); invalid values fail session setup.
+
+- `false`: accept a nonblank completed response despite a terminal, coded
+  failure of a catalogued `skill` or `read_file` lookup with matching effect
+  metadata, or one empty failed update repeating a confirmed denial. Log the
+  recovery, not an assistant explanation. This does not filter model text.
+- `true`: turn these anomalies into provider failures even if a response
+  followed. Use the standalone checks below to prevent fallback masking them.
+- Both modes recognise ordinary denials and Vibe 3.2.7's `unknown_skill` and
+  `invalid_arguments` pre-read skill failures. Neither enables native tools,
+  accepts confirmed native execution, or treats a failed shell/write, missing
+  identity or unresolved in-flight effect as safe. Strictness is independent
+  of logging and does not change the API connector.
+
+### Diagnosing `unsafe_tool`
+
+Set `MISTRAL_ACP_LOG_LEVEL=DEBUG` in the Hermes process environment before
+startup for bounded per-call diagnostics. The `vibe_bridge.acp_session`
+logger otherwise inherits the host level; `WARNING` gives a short failure
+summary, `INFO` adds timings, and `ERROR` or `CRITICAL` suppress warnings.
+A DEBUG connector also writes bounded traces to the profile's
+`storage/hermes-vibe-bridge/diagnostics/acp-trace-*.log` (private files,
+latest 100). This works with INFO host handlers; it does not lower their
+threshold or change the separate stderr diagnostics.
+Logging never enables retry or changes the completion result.
+
+Check the profile's `agent.log` for `ACP unsafe_tool`. At DEBUG a blocked prompt logs
+counts by final state (`executed`, `native` for unfinished, `unknown`), the
+number of distinct calls with a confirmed denial at any point, and one example
+per blocked state. `denial_then_failed_without_output` means an earlier
+`tool_denied` was followed by another failed update with no raw output.
+This is an event sequence, not evidence that a disabled tool ran. A confirmed
+denial by itself is allowed.
+
+Search the private files for the `trace=` value from the `agent.log` summary.
+`site=` lists bridge transport functions and line numbers, outermost first.
+RPC failures include the numeric code and outcome. Each `call=` line groups
+one call's events; sort by `#` for wire order across calls. `ms` is elapsed
+since prompt start. Read `before>after` as monitor states, not execution proof.
+`permission_refused` records a client refusal, distinct from Vibe reporting
+`tool_denied`. `route` matches the event against the configured catalogues;
+`missing` means the update omitted the name, not that the call was unnamed.
+Output shape and recognised codes are recorded, not messages, payloads, raw
+IDs, unregistered names or exception text. Invalid IDs share one bucket.
+The first 64 calls retain their first two and latest six events; `dropped`
+counts omitted events. Clean prompts discard the trace; tolerated anomalies retain it at DEBUG. The PID and
+prompt sequence are local to the logging process.
+
+Session INFO logs report exit status and monotonic milliseconds: `setup_ms`
+(from process launch), `prompt_ms` (including tool waits), `ttft_ms` (first
+nonempty ACP answer text, not user delivery; null if absent) and `cleanup_ms`.
+Profile-local `storage/hermes-vibe-bridge/diagnostics/` retains only classified
+stderr metadata, never raw output. The first 240 and last 16 events are kept;
+the tail flushes at EOF. Existing file retention runs on the next diagnostic write.
+
+The launcher owns a private process group. The container runner closes client
+stdin at host EOF, then escalates to TERM and KILL if needed. On the next turn
+in the same scratch location, the bridge removes unlocked, marked private turn
+directories for this profile, including credential and context staging. This
+is not a Docker-wide cleanup job and does not sweep legacy unmarked files.
+
 ## Testing
 
 Run from this directory with the Hermes source on `PYTHONPATH` or installed in the active interpreter. Use an isolated test home and synthetic credentials. For a focused, non-billable check:
@@ -30,3 +123,6 @@ python -B -m unittest discover -s tests -p 'test_mistral5_reasoning.py' -v
 ```
 
 Docker tests are opt-in with `VIBE_DOCKER_TESTS=1`, `VIBE_TEST_VENV` and `VIBE_TEST_PYTHON` pointing to the runtime directories above. The native catalog integration check uses `VIBE_TEST_ROOT` containing `runtime/vibe-3.2.7/` and `runtime/python-3.14.5/`. Review individual integration probes before running them. Offline tests do not establish live entitlement, billing, or compatibility with every Hermes release.
+
+For opt-in paid checks, use the repository [paired connector checks](../../checks/).
+Set `MISTRAL_ACP_STRICT=true` to test strict handling without fallback.
