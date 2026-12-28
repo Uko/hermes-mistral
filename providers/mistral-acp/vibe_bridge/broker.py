@@ -16,6 +16,7 @@ class Call:
     id: str
     name: str
     arguments: dict
+    before_first_result: bool = True
 
 
 @dataclass
@@ -38,6 +39,7 @@ class Bridge:
         self._cancellation_overflow = False
         self._interrupted = False
         self._closed = False
+        self._has_result = False
 
     def call(self, name, arguments, *, timeout, session=None, request_id=None):
         if name not in self._allowed or not isinstance(arguments, dict) or timeout <= 0:
@@ -45,8 +47,10 @@ class Bridge:
         if session is not None and (not isinstance(session, str) or type(request_id) not in (str, int)):
             raise BridgeError('invalid request identity')
         key = (session, type(request_id), request_id) if session is not None else None
-        item = _Pending(Call(secrets.token_hex(16), name, copy.deepcopy(arguments)))
+        arguments = copy.deepcopy(arguments)
         with self._lock:
+            # Parallel requests queued before progress are still immediate replays.
+            item = _Pending(Call(secrets.token_hex(16), name, arguments, not self._has_result))
             if self._closed:
                 raise BridgeError('bridge closed')
             if self._cancellation_overflow:
@@ -159,13 +163,26 @@ class Bridge:
             if item is None:
                 raise BridgeError('unknown or expired call')
             item.result = result
+            self._has_result = True
             item.done.set()
+
+    def reject_replay(self, call_id):
+        """Seal before fallback only if all remaining calls are undispatched."""
+        with self._lock:
+            if (self._closed or self._interrupted or call_id not in self._pending
+                    or any(item.on_cancel is not None for item in self._pending.values())):
+                return False
+            self._close_locked()
+            return True
+
+    def _close_locked(self):
+        self._closed = True
+        for item in self._pending.values():
+            item.error = 'bridge closed'
+            item.done.set()
+        self._pending.clear()
+        self._cancelled_before_registration.clear()
 
     def close(self):
         with self._lock:
-            self._closed = True
-            for item in self._pending.values():
-                item.error = 'bridge closed'
-                item.done.set()
-            self._pending.clear()
-            self._cancelled_before_registration.clear()
+            self._close_locked()

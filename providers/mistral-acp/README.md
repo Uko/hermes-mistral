@@ -76,6 +76,13 @@ are `true` and `false` (default); invalid values fail session setup.
   identity or unresolved in-flight effect as safe. Strictness is independent
   of logging and does not change the API connector.
 
+On a resumed turn, calls submitted before the first new tool result are
+checked against the imported batch. An immediate duplicate is blocked before
+dispatch and handed to Hermes for fallback, not a retry, in either mode.
+After new work, the same call can be intentional (for example, rebuilding
+following an edit). Cancellation or an outstanding dispatched call still
+prevents this handoff.
+
 ### Diagnosing `unsafe_tool`
 
 Set `MISTRAL_ACP_LOG_LEVEL=DEBUG` in the Hermes process environment before

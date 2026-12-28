@@ -215,9 +215,19 @@ class CompletionDriver:
             if self._interrupt_owner is None:
                 self.broker.cancel_call(call.id)
                 raise DriverError('tool handoff requires a bound interrupt owner')
-            if tool_call_identity(call.name, call.arguments) in self._recovered_tool_calls:
-                self.broker.cancel_call(call.id)
-                raise DriverError('recovered tool call attempted to execute twice')
+            if (call.before_first_result and self._recovered_tool_calls
+                    and tool_call_identity(call.name, call.arguments) in self._recovered_tool_calls):
+                self._done = True
+                error = DriverError('recovered tool call attempted to execute twice')
+                if self.broker.reject_replay(call.id):
+                    error.acp_failure = 'replay_blocked'
+                    logging.getLogger('vibe_bridge.acp_session').warning(
+                        'ACP recovery action=fallback_allowed failure=replay_blocked completed_tools=%d',
+                        len(self._completed))
+                else:
+                    self.broker.cancel_call(call.id)
+                    error.acp_failure = 'prompt_uncertain'
+                raise error
             if not self.broker.on_cancel(call.id, self._interrupt_owner):
                 continue
             self._pending = call.id

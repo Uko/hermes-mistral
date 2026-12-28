@@ -29,6 +29,7 @@ def classify_acp_error(error, **context):
         'setup_transport': 'Mistral Vibe bridge lost its connection during setup.',
         'rejected': 'Mistral Vibe bridge declined this prompt. Use plain text rather than a Vibe command.',
         'cancelled': 'Mistral Vibe bridge stopped this turn. Check any actions already started.',
+        'replay_blocked': 'Mistral Vibe tried to repeat a completed call during recovery. The repeat was blocked.',
         'prompt_uncertain': 'Mistral Vibe could not confirm the outcome of this turn.',
     }
     if failure not in messages:
@@ -36,7 +37,7 @@ def classify_acp_error(error, **context):
     retry = failure not in ('cancelled', 'rejected') and getattr(error, 'acp_retry', False) is True
     return {'reason': 'timeout' if transient else 'unknown',
             'retryable': transient or retry,
-            'should_fallback': transient or failure == 'setup' or (not retry and failure in RECONCILED_FAILURES),
+            'should_fallback': transient or failure in ('setup', 'replay_blocked') or (not retry and failure in RECONCILED_FAILURES),
             'should_rotate_credential': False,
             'error_context': {'acp_failure': failure, 'display_message': messages[failure]}}
 

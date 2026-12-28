@@ -193,6 +193,12 @@ h.drain_log_queue()
         self.assertIn('MIDDAY', result['final_response'])
 
     def test_switch_resumes_after_tool(self):
+        self._switch_after_tool(replay=False)
+
+    def test_switch_on_immediate_replay_preserves_original_result(self):
+        self._switch_after_tool(replay=True)
+
+    def _switch_after_tool(self, *, replay):
         from types import SimpleNamespace
         from run_agent import AIAgent
         from tools.registry import registry
@@ -228,6 +234,36 @@ h.drain_log_queue()
                             skip_context_files=True,skip_memory=True,enabled_toolsets=['acp_test'],max_iterations=4)
             agent._fallback_chain = [{'provider':'mistral-api','model':'mistral-5-flash'}]
             driver = CompletionDriver(broker, peer, 's', context_guard=lambda *a:True, interrupt_owner=lambda:None)
+            if replay:
+                from contextlib import contextmanager
+                from vibe_bridge.context_handoff import prepare_context, BoundContext
+                from vibe_bridge.provider_turn import ProviderTurn
+                @contextmanager
+                def services(tools):
+                    fresh = Bridge([name])
+                    class Repeat:
+                        def prompt(self, sid, text, *, timeout):
+                            fresh.call(name, {}, timeout=3)
+                            return 'unexpected', 'end_turn'
+                    @contextmanager
+                    def launch(messages, model):
+                        context = prepare_context(messages)
+                        session = Repeat()
+                        yield SimpleNamespace(session=session, sid='new',
+                            guard=BoundContext(context, session, 'new'),
+                            recovery_prompt=context.recovery_prompt,
+                            recovered_tool_calls=context.recovered_tool_calls)
+                    try:
+                        yield SimpleNamespace(broker=fresh, session_factory=launch)
+                    finally:
+                        fresh.close()
+                turn = ProviderTurn(agent, services_factory=services)
+                self.addCleanup(turn.shutdown)
+                def resume(**kwargs):
+                    if not any(row['role'] == 'tool' for row in kwargs['messages']):
+                        return driver.create(**kwargs)
+                    return turn.create(**kwargs)
+                driver.chat.completions.create = resume
             agent.provider = agent.requested_provider = 'mistral-acp'
             agent.client = driver
             agent._create_request_openai_client = lambda **kw: backup if agent.provider=='mistral-api' else driver
