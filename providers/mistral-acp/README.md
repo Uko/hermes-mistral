@@ -62,15 +62,15 @@ are `true` and `false` (default); invalid values fail session setup.
 
 - `false`: accept a nonblank completed response despite a terminal, coded
   failure of a catalogued `skill` or `read_file` lookup with matching effect
-  metadata, a failed bare lookup as described below, or one empty failed
-  update repeating a confirmed denial. Log the
-  recovery, not an assistant explanation. This does not filter model text.
-  A bare lookup is a single already-failed `tool_call` with a nested error
-  code and a generic `tool` effect. Its name must match an advertised bridge
+  metadata, or one empty failed update repeating a confirmed denial.
+- `true`: turn those anomalies into provider failures even if a response
+  followed. Use the standalone checks below to prevent fallback masking them.
+- Both modes keep a completed, nonblank answer after a failed bare lookup
+  and warn with `outcome=lookup_recovered`. A routing miss does not excuse
+  other failures in the same turn. A bare lookup is a single already-failed
+  `tool_call` with a nested error code and a generic `tool` effect. Its name must match an advertised bridge
   tool, not a native name or the enabled `hermes_` route. This does not
   permit an in-progress call, an ambiguous update, or replay of a command.
-- `true`: turn these anomalies into provider failures even if a response
-  followed. Use the standalone checks below to prevent fallback masking them.
 - Both modes recognise ordinary denials and Vibe 3.2.7's `unknown_skill` and
   `invalid_arguments` pre-read skill failures. Neither enables native tools,
   accepts confirmed native execution, or treats a failed shell/write, missing

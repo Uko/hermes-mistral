@@ -27,7 +27,7 @@ class Modes(unittest.TestCase):
         profile = register()
         with patch.dict(os.environ, MISTRAL_ACP_STRICT=str(strict).lower()), ACPSession(
                 [sys.executable, '-u', '-c', peer, json.dumps(events+[reply])],
-                native_names=['skill','bash','read_file']) as session:
+                native_names=['skill','bash','read_file'], tools=['terminal']) as session:
             driver = CompletionDriver(broker, session, 's', context_guard=lambda *args: True)
             def run():
                 return driver.create(model='m', messages=[{'role':'user','content':'hi'}])
@@ -39,6 +39,27 @@ class Modes(unittest.TestCase):
                 verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
                 self.assertEqual(verdict.should_fallback, expect == 'switch')
                 self.assertEqual(verdict.retryable, expect == 'retry')
+
+    def test_expected_routing_miss(self):
+        bare = failed('terminal', 'tool', 'capability_unavailable')
+        starts = [dict(sessionUpdate='tool_call', toolCallId=str(i), status='in_progress',
+                       _meta=dict(tool_name='bash', effect_kind='shell')) for i in range(2)]
+        denials = [dict(event, sessionUpdate='tool_call_update', status='failed',
+                        rawOutput={'error': {'code': 'tool_denied'}}) for event in starts]
+        discovery = [dict(sessionUpdate='tool_call', toolCallId=str(i), status='completed',
+                          _meta=dict(tool_name='search_tool_functions')) for i in range(2, 4)]
+        events = [bare, *starts, *denials, *discovery]
+        for i in range(4, 8):
+            call = dict(sessionUpdate='tool_call', toolCallId=str(i), status='in_progress',
+                        _meta=dict(tool_name='mcp_hermes.hermes_terminal', effect_kind='tool'))
+            events.extend([call, dict(call, sessionUpdate='tool_call_update', status='completed')])
+        for strict in (True, False):
+            with self.subTest(strict=strict), self.assertLogs('vibe_bridge.acp_session', 'WARNING') as logs:
+                self.exercise(events, strict, 'answer')
+            self.assertIn('outcome=lookup_recovered', logs.output[0])
+            self.assertNotIn('PRIVATE', str(logs.output))
+        self.exercise(events, True, 'switch', 'max_tokens')
+        self.exercise(events, True, 'block', 'cancelled')
 
     def test_modes(self):
         for strict in (True, False):

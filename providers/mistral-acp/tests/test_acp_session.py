@@ -51,9 +51,18 @@ class ACPSessionTests(unittest.TestCase):
                 with self.subTest(native=native), session([bare], native=native) as peer:
                     with self.assertRaisesRegex(ACPError, 'unconfirmed outcome'):
                         peer.prompt('s', 'hi', timeout=3)
-        with patch.dict('os.environ', MISTRAL_ACP_STRICT='true'), session(calls+[routed]) as peer:
-            with self.assertRaisesRegex(ReconciledFailure, 'strict_lookup'):
-                peer.prompt('s', 'hi', timeout=3)
+        with patch.dict('os.environ', MISTRAL_ACP_STRICT='true'):
+            with session(calls+[routed]) as peer:
+                self.assertEqual(peer.prompt('s', 'hi', timeout=3), ('recovered', 'end_turn'))
+            # A known routing miss must not hide an unrelated failure.
+            read = dict(bare, toolCallId='read', _meta=dict(tool_name='read_file', effect_kind='file_read'),
+                        rawOutput={'error': {'code': 'io_error'}})
+            with session([bare, read, routed], native=('bash', 'read_file')) as peer:
+                with self.assertRaisesRegex(ReconciledFailure, 'strict_lookup'):
+                    peer.prompt('s', 'hi', timeout=3)
+            with session([bare, dict(routed, _meta=dict(tool_name='bash', effect_kind='shell'))]) as peer:
+                with self.assertRaisesRegex(ACPError, 'unconfirmed outcome'):
+                    peer.prompt('s', 'hi', timeout=3)
 
     def test_skill_preflight_only(self):
         import json

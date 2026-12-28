@@ -479,7 +479,7 @@ class ACPSession:
                 anomaly = None
                 if 'denial_echo' in states:
                     anomaly = 'denial_echo'
-                elif 'read_failed' in states or 'bare_failed' in states:
+                elif 'read_failed' in states:
                     anomaly = 'lookup'
                 if anomaly and self.strict:
                     raise ReconciledFailure('strict_' + anomaly)
@@ -507,6 +507,9 @@ class ACPSession:
                     site = 'acp_session:prompt'
                 elif anomaly:
                     failure, site = anomaly + '_recovered', 'acp_session:prompt'
+                elif 'bare_failed' in states:
+                    # An expected routing miss is diagnostic even in strict mode.
+                    failure, site = 'lookup_recovered', 'acp_session:prompt'
                 elif not self.strict and 'not_started' in states:
                     failure, site = 'skill_preflight_recovered', 'acp_session:prompt'
                 elif not self.strict and 'denied' in states:
