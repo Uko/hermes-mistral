@@ -424,8 +424,11 @@ class BoundaryImportTests(unittest.IsolatedAsyncioTestCase):
             host = create_experimental_harness_host()
             host.configure_storage(root / 'store')
             try:
-                checkpoint = host._store(sid).load().checkpoint
-                persisted = checkpoint_messages(checkpoint)
+                stored = host._store(sid).load()
+                lock = stored.runtime_state.plugin_lock
+                self.assertEqual([entry.name for entry in lock.plugins], ['vibe'])
+                self.assertTrue(lock.snapshot_digest)
+                persisted = checkpoint_messages(stored.checkpoint)
             finally:
                 await host.shutdown()
 

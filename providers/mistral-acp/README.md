@@ -8,7 +8,7 @@ This is the Linux/Docker implementation. It is not a generic drop-in for arbitra
 
 - Use a compatible Hermes environment (development baseline: Hermes 1.0.8-based runtime) with Python 3.11+ and `httpx`.
 - The launcher expects Docker, the image named in [launcher.py](vibe_bridge/launcher.py), a Vibe **3.2.7** virtual environment with `lib/python3.14/site-packages`, and a compatible standalone Python runtime with `bin/python3.14` (development baseline: 3.14.5). The two paths below are directories, not executable files. Make sure the runtime and image match your architecture.
-- The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner.
+- The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner. Before ACP resumes imported history, the bridge pins the packaged plugins in the isolated session using Vibe’s own plugin store. This prevents a fresh import from announcing a plugin change the user never made.
 
 From `providers/mistral-acp/`, expose the package to the Python environment that runs Hermes. For a source checkout, add this directory to the Hermes process’s `PYTHONPATH` and copy `plugin/mistral-acp/` into `$HERMES_HOME/plugins/model-providers/` without overwriting an existing installation. This source path must remain available. The package also declares a Python entry point; do not register both discovery paths at once.
 

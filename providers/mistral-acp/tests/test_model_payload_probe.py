@@ -77,6 +77,11 @@ class ModelPayloadProbe(unittest.TestCase):
             self.assertIn('SYNTHETIC_REPLY',result.get('final_response',''))
             body=captured.get(timeout=3)
             messages=body['messages']
+            # An empty import lock makes stock Vibe invent a user plugin switch.
+            self.assertEqual([m['content'] for m in messages if m['role']=='user'],
+                             ['SYNTHETIC_OLD_USER', 'SYNTHETIC_LATEST_USER'])
+            self.assertTrue(any(m['role']=='system' and 'vibe:skill-creator' in repr(m)
+                                for m in messages))
             text=repr(messages)
             for marker in ('SYNTHETIC_SYSTEM_IDENTITY','SYNTHETIC_OLD_USER','SYNTHETIC_OLD_ASSISTANT','SYNTHETIC_LATEST_USER'):
                 self.assertIn(marker,text)
