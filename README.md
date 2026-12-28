@@ -29,6 +29,8 @@ The two routes can have different billing and availability. Neither a listed mod
 
 Run tests in the respective provider directory using a Hermes Python environment. For the API connector use `python run_tests.py`; for ACP see its [test instructions](providers/mistral-acp/README.md#testing).
 
+See [paired connector checks](checks/) for offline regression tests and optional, explicitly billable comparisons of both routes before deployment.
+
 ## Credits
 
 The direct connector builds on [nebneo/hermes-mistral-vibe](https://github.com/nebneo/hermes-mistral-vibe) v1.3.0 and [jobiniahclaw’s account usage contribution](https://github.com/nebneo/hermes-mistral-vibe/pull/7). The ACP bridge is a separate implementation. This project is unofficial and not endorsed by Mistral AI or Nous Research. See [LICENSE](LICENSE).
