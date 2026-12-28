@@ -42,7 +42,7 @@ class LiveChecks(unittest.TestCase):
 
         with patch.object(checks, "connect", connect), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(checks.main(["--billable", "--case", "recovery"]), 0)
-        self.assertEqual(calls, ["mistral-5-nano"] * 8)
+        self.assertEqual(calls, ["mistral-5-0-nano"] * 4 + ["mistral-5-nano"] * 4)
 
     def test_errors_and_wrong_answers_fail_without_leaking_text(self):
         import live_checks as checks

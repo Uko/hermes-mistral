@@ -9,7 +9,8 @@ import sys
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1] / "providers"
-DEFAULT_MODEL = "mistral-5-nano"
+ACP_MODEL = "mistral-5-0-nano"
+API_MODEL = "mistral-5-nano"
 CASES = ("history", "recovery", "chain")
 TOOL = {
     "type": "function",
@@ -161,8 +162,8 @@ def main(argv=None):
         "--billable", action="store_true", help="Authorise real paid inference on both routes"
     )
     parser.add_argument("--case", choices=CASES)
-    parser.add_argument("--acp-model", default=DEFAULT_MODEL)
-    parser.add_argument("--api-model", default=DEFAULT_MODEL)
+    parser.add_argument("--acp-model", default=ACP_MODEL)
+    parser.add_argument("--api-model", default=API_MODEL)
     args = parser.parse_args(argv)
     routes = {"mistral-acp": args.acp_model, "mistral-api": args.api_model}
     failed = False
