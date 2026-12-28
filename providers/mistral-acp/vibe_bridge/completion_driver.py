@@ -16,7 +16,7 @@ from vibe_bridge.timeout_policy import TurnTimeouts
 # Strict fallback requires complete history. Permissive retries can also
 # carry an uncertain outcome; both require a sealed, idle broker.
 RECONCILED_FAILURES = frozenset({
-    'internal_rpc', 'empty_response', 'strict_lookup', 'strict_denial_echo', 'incomplete_stop',
+    'internal_rpc', 'empty_response', 'strict_denial_echo', 'incomplete_stop',
 })
 
 

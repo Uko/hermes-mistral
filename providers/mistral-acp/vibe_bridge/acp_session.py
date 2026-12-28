@@ -476,13 +476,8 @@ class ACPSession:
                     diagnostic = self._unsafe_summary(sid)
                     raise ACPError('native tool execution or unconfirmed outcome')
                 states = self._turn_tools[sid].values()
-                anomaly = None
-                if 'denial_echo' in states:
-                    anomaly = 'denial_echo'
-                elif 'read_failed' in states:
-                    anomaly = 'lookup'
-                if anomaly and self.strict:
-                    raise ReconciledFailure('strict_' + anomaly)
+                if self.strict and 'denial_echo' in states:
+                    raise ReconciledFailure('strict_denial_echo')
                 if result.get('stopReason') in ('max_tokens', 'max_turn_requests'):
                     raise ReconciledFailure('incomplete_stop')
                 usage = result.get('usage')
@@ -505,10 +500,10 @@ class ACPSession:
                 if result.get('stopReason') != 'end_turn' or not answer.strip():
                     failure = 'incomplete_stop' if result.get('stopReason') != 'end_turn' else 'empty_response'
                     site = 'acp_session:prompt'
-                elif anomaly:
-                    failure, site = anomaly + '_recovered', 'acp_session:prompt'
-                elif 'bare_failed' in states:
-                    # An expected routing miss is diagnostic even in strict mode.
+                elif 'denial_echo' in states:
+                    failure, site = 'denial_echo_recovered', 'acp_session:prompt'
+                elif 'bare_failed' in states or 'read_failed' in states:
+                    # Expected routing and read-only misses are diagnostic in both modes.
                     failure, site = 'lookup_recovered', 'acp_session:prompt'
                 elif not self.strict and 'not_started' in states:
                     failure, site = 'skill_preflight_recovered', 'acp_session:prompt'

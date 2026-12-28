@@ -60,13 +60,12 @@ user-facing error handling.
 Set `MISTRAL_ACP_STRICT` in the Hermes process environment. Accepted values
 are `true` and `false` (default); invalid values fail session setup.
 
-- `false`: accept a nonblank completed response despite a terminal, coded
-  failure of a catalogued `skill` or `read_file` lookup with matching effect
-  metadata, or one empty failed update repeating a confirmed denial.
-- `true`: turn those anomalies into provider failures even if a response
-  followed. Use the standalone checks below to prevent fallback masking them.
+- `false`: accept a completed, nonblank answer after one empty failed
+  update repeating a confirmed denial. `true` rejects that duplicate update.
 - Both modes keep a completed, nonblank answer after a failed bare lookup
-  and warn with `outcome=lookup_recovered`. A routing miss does not excuse
+  or a terminal, coded failure of a catalogued `skill` or `read_file` lookup
+  with matching effect metadata. Both warn with `outcome=lookup_recovered`.
+  This does not retry the lookup or excuse
   other failures in the same turn. A bare lookup is a single already-failed
   `tool_call` with a nested error code and a generic `tool` effect. Its name must match an advertised bridge
   tool, not a native name or the enabled `hermes_` route. This does not

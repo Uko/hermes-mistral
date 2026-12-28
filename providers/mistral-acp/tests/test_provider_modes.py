@@ -61,11 +61,41 @@ class Modes(unittest.TestCase):
         self.exercise(events, True, 'switch', 'max_tokens')
         self.exercise(events, True, 'block', 'cancelled')
 
+    def test_read_miss_with_parallel_bridge_calls(self):
+        events = [failed(code='unrecognised')]
+
+        def batch(first, count):
+            calls = [dict(sessionUpdate='tool_call', toolCallId=str(i), status='in_progress',
+                          _meta=dict(tool_name='mcp_hermes.hermes_search', effect_kind='tool'))
+                     for i in range(first, first + count)]
+            events.extend(calls)
+            events.extend(dict(c, sessionUpdate='tool_call_update', status='completed') for c in calls)
+
+        batch(2, 3)
+        batch(5, 4)
+        events.extend(dict(failed('mcp_hermes.hermes_search', 'tool'), toolCallId=str(i)) for i in range(9, 12))
+        reads = [dict(sessionUpdate='tool_call', toolCallId=str(i), status='in_progress',
+                      _meta=dict(tool_name='read_file', effect_kind='file_read')) for i in (12, 13)]
+        events.extend(reads)
+        events.extend(dict(r, sessionUpdate='tool_call_update', status='failed',
+                           rawOutput={'error': {'code': 'tool_denied'}}) for r in reads)
+        events.append(dict(sessionUpdate='tool_call', toolCallId='14', status='completed',
+                           _meta=dict(tool_name='search_tool_functions')))
+        batch(15, 1)
+        batch(16, 3)
+        self.assertEqual(len(events), 31)
+        with self.assertLogs('vibe_bridge.acp_session', 'WARNING') as logs:
+            self.exercise(events, True, 'answer')
+        self.assertIn('outcome=lookup_recovered strict=True', logs.output[0])
+        self.exercise(events + [dict(failed('bash', 'shell'), toolCallId='unsafe')], True, 'block')
+        self.exercise(events, True, 'block', 'cancelled')
+        self.exercise(events, True, 'switch', 'max_tokens')
+
     def test_modes(self):
         for strict in (True, False):
             for event in [failed(), failed(code='unrecognised'), failed('read_file','file_read')]:
                 with self.subTest(strict=strict, event=event):
-                    self.exercise([event], strict, 'switch' if strict else 'answer')
+                    self.exercise([event], strict, 'answer')
             for event in [failed('bash','shell'), dict(failed(),status='completed'),
                           dict(failed(),status='in_progress'), dict(failed(),toolCallId=None)]:
                 self.exercise([event], strict, 'block' if strict else 'retry')
@@ -84,7 +114,7 @@ class Modes(unittest.TestCase):
 import hermes_logging as h
 h.setup_logging(mode='gateway')
 from test_provider_modes import Modes, failed
-Modes().exercise([failed()], True, 'switch')
+Modes().exercise([failed()], True, 'answer')
 import logging
 logging.getLogger('vibe_bridge.acp_session').setLevel(logging.WARNING)
 Modes().exercise([failed()], False, 'answer')
@@ -96,8 +126,9 @@ h.drain_log_queue()
 """
             subprocess.run([sys.executable, '-B', '-c', code], env=env, check=True, timeout=45)
             logs = (Path(root)/'logs/agent.log').read_text()
-            self.assertIn('strict_lookup', logs)
-            for kind in ('lookup', 'skill_preflight', 'denial'):
+            for strict in ('True', 'False'):
+                self.assertEqual(logs.count('outcome=lookup_recovered strict=' + strict), 1)
+            for kind in ('skill_preflight', 'denial'):
                 self.assertEqual(logs.count('outcome=' + kind + '_recovered'), 1)
             self.assertEqual(logs.count('ACP recovery action=retry_allowed failure=prompt_uncertain'), 1)
             self.assertIn('duplicate_risk=true', logs)
@@ -179,7 +210,8 @@ h.drain_log_queue()
                 broker.call(name, {}, timeout=10)
                 return super().request(*args, **kw)
         with patch.dict(os.environ, MISTRAL_ACP_STRICT='true'):
-            peer = self.enterContext(Peer([sys.executable, '-u', '-c', EVENT_PEER,
+            # A lookup miss is expected, but a truncated turn still requires fallback.
+            peer = self.enterContext(Peer([sys.executable, '-u', '-c', EVENT_PEER.replace('end_turn', 'max_tokens'),
                                           json.dumps([failed()])], native_names=['skill']))
         def respond(**kw):
             resumed.append(kw['messages'])

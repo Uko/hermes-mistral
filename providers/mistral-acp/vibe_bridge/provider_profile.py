@@ -23,7 +23,6 @@ def classify_acp_error(error, **context):
     messages = {
         'internal_rpc': 'Mistral Vibe reported an internal error.',
         'strict_denial_echo': 'Mistral ACP strict mode rejected a duplicate denial update.',
-        'strict_lookup': 'Mistral ACP strict mode rejected a failed lookup.',
         'incomplete_stop': 'Mistral stopped before completing the response.',
         'empty_response': 'Mistral Vibe returned no answer.',
         'setup': 'Mistral Vibe bridge setup failed before prompting. Check the bridge configuration and logs.',

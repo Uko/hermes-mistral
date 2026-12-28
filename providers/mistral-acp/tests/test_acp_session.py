@@ -20,7 +20,6 @@ class ACPSessionTests(unittest.TestCase):
     def test_bare_bridge_lookup(self):
         import json
         from unittest.mock import patch
-        from vibe_bridge.acp_session import ReconciledFailure
 
         bare = dict(sessionUpdate='tool_call', toolCallId='a', status='failed',
                     _meta=dict(tool_name='terminal', effect_kind='tool'),
@@ -58,8 +57,7 @@ class ACPSessionTests(unittest.TestCase):
             read = dict(bare, toolCallId='read', _meta=dict(tool_name='read_file', effect_kind='file_read'),
                         rawOutput={'error': {'code': 'io_error'}})
             with session([bare, read, routed], native=('bash', 'read_file')) as peer:
-                with self.assertRaisesRegex(ReconciledFailure, 'strict_lookup'):
-                    peer.prompt('s', 'hi', timeout=3)
+                self.assertEqual(peer.prompt('s', 'hi', timeout=3), ('recovered', 'end_turn'))
             with session([bare, dict(routed, _meta=dict(tool_name='bash', effect_kind='shell'))]) as peer:
                 with self.assertRaisesRegex(ACPError, 'unconfirmed outcome'):
                     peer.prompt('s', 'hi', timeout=3)
