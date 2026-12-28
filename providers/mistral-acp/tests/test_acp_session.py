@@ -17,6 +17,44 @@ for line in sys.stdin:
 '''
 
 class ACPSessionTests(unittest.TestCase):
+    def test_bare_bridge_lookup(self):
+        import json
+        from unittest.mock import patch
+        from vibe_bridge.acp_session import ReconciledFailure
+
+        bare = dict(sessionUpdate='tool_call', toolCallId='a', status='failed',
+                    _meta=dict(tool_name='terminal', effect_kind='tool'),
+                    rawOutput={'error': {'code': 'capability_unavailable'}})
+        reply = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='recovered'))
+        calls = [dict(bare, toolCallId=str(i)) for i in range(3)]
+        routed = dict(sessionUpdate='tool_call', toolCallId='r', status='completed',
+                      _meta=dict(tool_name='mcp_hermes.hermes_terminal', effect_kind='tool'))
+        def session(events, native=('bash',), tools=('terminal',)):
+            return ACPSession([sys.executable, '-u', '-c', EVENT_PEER, json.dumps(events+[reply])],
+                              native_names=native, tools=tools)
+
+        with patch.dict('os.environ', MISTRAL_ACP_STRICT='false'):
+            with session(calls+[routed]) as peer:
+                self.assertEqual(peer.prompt('s', 'hi', timeout=3), ('recovered', 'end_turn'))
+            for events in ([dict(bare, status='completed')], [dict(bare, status='in_progress')],
+                           [dict(bare, rawOutput=None)], [dict(bare, rawOutput={'error': {}})],
+                           [dict(bare, rawOutput={'error': {'code':'a'}, 'code':'b'})],
+                           [dict(bare, _meta=dict(tool_name='terminal', effect_kind='shell'))],
+                           [dict(bare, _meta=dict(tool_name='other', effect_kind='tool'))],
+                           [bare, bare], [bare, dict(bare, sessionUpdate='tool_call_update')],
+                           [dict(bare, status='pending'), dict(bare, sessionUpdate='tool_call_update')],
+                           [bare, dict(bare, toolCallId='x', status='completed')]):
+                with self.subTest(events=events), session(events) as peer:
+                    with self.assertRaisesRegex(ACPError, 'unconfirmed outcome'):
+                        peer.prompt('s', 'hi', timeout=3)
+            for native in [(), ('terminal',), ('Terminal',)]:
+                with self.subTest(native=native), session([bare], native=native) as peer:
+                    with self.assertRaisesRegex(ACPError, 'unconfirmed outcome'):
+                        peer.prompt('s', 'hi', timeout=3)
+        with patch.dict('os.environ', MISTRAL_ACP_STRICT='true'), session(calls+[routed]) as peer:
+            with self.assertRaisesRegex(ReconciledFailure, 'strict_lookup'):
+                peer.prompt('s', 'hi', timeout=3)
+
     def test_skill_preflight_only(self):
         import json
         skill = dict(sessionUpdate='tool_call', toolCallId='a', status='failed',

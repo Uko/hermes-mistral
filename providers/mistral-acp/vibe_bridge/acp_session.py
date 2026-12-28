@@ -18,7 +18,7 @@ _level = os.environ.get('MISTRAL_ACP_LOG_LEVEL', '').strip().upper()
 if _level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
     _LOG.setLevel(_level)
 
-_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'not_started', 'read_failed', 'denial_echo')
+_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'not_started', 'read_failed', 'bare_failed', 'denial_echo')
 _READS = {'skill_pending': ('skill', 'skill'), 'file_pending': ('read_file', 'file_read')}
 
 
@@ -297,7 +297,7 @@ class ACPSession:
                 and update.get('rawOutput') is None and update.get('rawInput') is None):
             calls[cid] = 'denial_echo'
             return
-        if state in ('not_started', 'read_failed', 'denial_echo') or (state in _READS and (
+        if state in ('not_started', 'read_failed', 'bare_failed', 'denial_echo') or (state in _READS and (
                 name not in (None, _READS[state][0]) or meta.get('effect_kind') not in (None, _READS[state][1]))):
             calls[cid] = 'unknown'
             return
@@ -324,6 +324,17 @@ class ACPSession:
             if (state == 'skill_pending' and code in ('unknown_skill', 'invalid_arguments')
                     and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
                 calls[cid] = 'not_started'
+            elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
+                  and meta.get('effect_kind') == 'tool' and 'checkpoint_kind' not in meta
+                  and self._native_names and name in self._bridge_names
+                  and all(name.lower() != tool.lower() for tool in self._native_names)
+                  and not name.lower().startswith('hermes_')
+                  and isinstance(error, dict) and 'code' not in output
+                  and isinstance(code, str) and code.strip() and code != 'tool_denied'):
+                # Only hermes_<name> is enabled through MCP. A single failed
+                # bare lookup is not a dispatch. Never infer this from an
+                # update to an in-flight call or from an error code alone.
+                calls[cid] = 'bare_failed'
             elif (state in _READS and isinstance(code, str) and code and code != 'tool_denied'
                   and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
                 # A terminal failed lookup cannot have outstanding writes. Never
@@ -468,7 +479,7 @@ class ACPSession:
                 anomaly = None
                 if 'denial_echo' in states:
                     anomaly = 'denial_echo'
-                elif 'read_failed' in states:
+                elif 'read_failed' in states or 'bare_failed' in states:
                     anomaly = 'lookup'
                 if anomaly and self.strict:
                     raise ReconciledFailure('strict_' + anomaly)
