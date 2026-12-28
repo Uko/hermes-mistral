@@ -1,6 +1,7 @@
 """Experimental one-turn OpenAI-shape adapter: structured broker calls only."""
 import hashlib
 import json
+import logging
 import queue
 import secrets
 import string
@@ -12,8 +13,8 @@ from vibe_bridge.tool_identity import tool_call_identity
 from vibe_bridge.timeout_policy import TurnTimeouts
 
 
-# The classifier may offer these to Hermes only after the driver verifies
-# the current tool history and closes broker admission.
+# Strict fallback requires complete history. Permissive retries can also
+# carry an uncertain outcome; both require a sealed, idle broker.
 RECONCILED_FAILURES = frozenset({
     'internal_rpc', 'empty_response', 'strict_lookup', 'strict_denial_echo', 'incomplete_stop',
 })
@@ -54,7 +55,10 @@ class CompletionDriver:
         try:
             result = self.session.prompt(self.sid, text, timeout=self._timeouts.turn)
             answer, stop = result
-            if stop == 'end_turn' and isinstance(answer, str) and not answer.strip():
+            if stop != 'end_turn' and getattr(self.session, 'strict', True) is False:
+                failure = 'cancelled' if stop == 'cancelled' else 'incomplete_stop'
+                self._finished.put(('error', (failure, 'terminal', failure)))
+            elif stop == 'end_turn' and isinstance(answer, str) and not answer.strip():
                 self._finished.put(('error', ('empty_response', 'end_turn', 'no_text')))
             else:
                 self._finished.put(('ok', result))
@@ -174,16 +178,28 @@ class CompletionDriver:
                 self._done = True
                 if kind != 'ok':
                     failure, cause, reason = value
-                    if failure in RECONCILED_FAILURES:
-                        if not self._history_complete(messages):
+                    retry = False
+                    permissive = getattr(self.session, 'strict', True) is False
+                    if failure in RECONCILED_FAILURES or (permissive and failure == 'prompt_uncertain'):
+                        complete = self._history_complete(messages)
+                        if not complete:
                             failure = 'prompt_uncertain'
                             reason += ', incomplete_history'
-                        elif not self.broker.seal_if_idle():
-                            failure = 'prompt_uncertain'
-                            reason += ', broker_interrupted_or_busy'
+                        # Retry is a host decision, not proof the last attempt was safe.
+                        if complete or permissive:
+                            if self.broker.seal_if_idle():
+                                retry = permissive
+                            else:
+                                failure = 'prompt_uncertain'
+                                reason += ', broker_interrupted_or_busy'
                     error = DriverError(f'ACP prompt failed: {failure} ({cause}, {reason}, '
                                         f'completed_tools={len(self._completed)})')
                     error.acp_failure = failure
+                    error.acp_retry = retry
+                    if retry:
+                        logging.getLogger('vibe_bridge.acp_session').warning(
+                            'ACP recovery action=retry_allowed failure=%s reason=%s completed_tools=%d duplicate_risk=%s',
+                            failure, reason, len(self._completed), 'true' if failure == 'prompt_uncertain' else 'unknown')
                     raise error
                 text, reason = value
                 if reason != 'end_turn' or not isinstance(text, str):

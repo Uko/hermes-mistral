@@ -34,9 +34,10 @@ def classify_acp_error(error, **context):
     }
     if failure not in messages:
         return None
+    retry = failure not in ('cancelled', 'rejected') and getattr(error, 'acp_retry', False) is True
     return {'reason': 'timeout' if transient else 'unknown',
-            'retryable': transient,
-            'should_fallback': transient or failure == 'setup' or failure in RECONCILED_FAILURES,
+            'retryable': transient or retry,
+            'should_fallback': transient or failure == 'setup' or (not retry and failure in RECONCILED_FAILURES),
             'should_rotate_credential': False,
             'error_context': {'acp_failure': failure, 'display_message': messages[failure]}}
 

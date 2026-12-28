@@ -38,7 +38,7 @@ class Modes(unittest.TestCase):
                     run()
                 verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
                 self.assertEqual(verdict.should_fallback, expect == 'switch')
-                self.assertFalse(verdict.retryable)
+                self.assertEqual(verdict.retryable, expect == 'retry')
 
     def test_modes(self):
         for strict in (True, False):
@@ -47,10 +47,12 @@ class Modes(unittest.TestCase):
                     self.exercise([event], strict, 'switch' if strict else 'answer')
             for event in [failed('bash','shell'), dict(failed(),status='completed'),
                           dict(failed(),status='in_progress'), dict(failed(),toolCallId=None)]:
-                self.exercise([event], strict, 'block')
+                self.exercise([event], strict, 'block' if strict else 'retry')
             self.exercise([failed(code='tool_denied')], strict, 'answer')
-            self.exercise([], strict, 'switch', 'max_tokens')
+            self.exercise([], strict, 'switch' if strict else 'retry', 'max_tokens')
             self.exercise([], strict, 'block', 'cancelled')
+            if not strict:
+                self.exercise([], strict, 'retry', 'refusal')
     def test_debug_on_info_host(self):
         import subprocess
         import tempfile
@@ -62,12 +64,22 @@ import hermes_logging as h
 h.setup_logging(mode='gateway')
 from test_provider_modes import Modes, failed
 Modes().exercise([failed()], True, 'switch')
+import logging
+logging.getLogger('vibe_bridge.acp_session').setLevel(logging.WARNING)
+Modes().exercise([failed()], False, 'answer')
+Modes().exercise([failed(code='unknown_skill')], False, 'answer')
+Modes().exercise([failed('bash','shell','tool_denied')], False, 'answer')
+Modes().exercise([failed('bash','shell')], False, 'retry')
 h.flush_log_queue()
 h.drain_log_queue()
 """
             subprocess.run([sys.executable, '-B', '-c', code], env=env, check=True, timeout=45)
             logs = (Path(root)/'logs/agent.log').read_text()
             self.assertIn('strict_lookup', logs)
+            for kind in ('lookup', 'skill_preflight', 'denial'):
+                self.assertEqual(logs.count('outcome=' + kind + '_recovered'), 1)
+            self.assertEqual(logs.count('ACP recovery action=retry_allowed failure=prompt_uncertain'), 1)
+            self.assertIn('duplicate_risk=true', logs)
             self.assertNotIn('error.code=skill_read_failed', logs)
             paths = list((Path(root)/'storage/hermes-vibe-bridge/diagnostics').glob('acp-*.log'))
             self.assertEqual(len(paths), 1)
@@ -75,6 +87,59 @@ h.drain_log_queue()
             text = paths[0].read_text()
             self.assertIn('error.code=skill_read_failed', text)
             self.assertNotIn('PRIVATE', text+logs)
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='false')
+    def test_host_retries_uncertain_turn_with_history(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from run_agent import AIAgent
+        from tools.registry import registry
+        profile = register()
+        histories, calls = [], []
+        name = 'probe_retry_clock'
+        schema = dict(name=name, description='Fixture clock', parameters=dict(type='object', properties={}))
+        registry.register(name=name, toolset='acp_test', schema=schema,
+                          handler=lambda args, **kw: calls.append(args) or 'MIDDAY')
+        self.addCleanup(lambda: registry.deregister(name))
+
+        @contextmanager
+        def services(tools, **kwargs):
+            broker = Bridge([name])
+            class Peer(ACPSession):
+                def request(self, *args, **kw):
+                    if len(histories) == 1:
+                        broker.call(name, {}, timeout=10)
+                    return super().request(*args, **kw)
+            @contextmanager
+            def launch(rows, model):
+                histories.append([r['content'] for r in rows if r['role'] == 'tool'])
+                events = [failed('bash','shell')] if len(histories) == 1 else [
+                    dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='MIDDAY'))]
+                with Peer([sys.executable, '-u', '-c', EVENT_PEER, json.dumps(events)]) as session:
+                    yield SimpleNamespace(session=session, sid='s', guard=lambda *a: True)
+            try:
+                yield SimpleNamespace(broker=broker, session_factory=launch)
+            finally:
+                broker.close()
+
+        with (patch('tools.schemas.get_tool_definitions',return_value=[dict(type='function',function=schema)]),
+              patch('tools.schemas.check_toolset_requirements',return_value={}),
+              patch('agent.process_bootstrap.OpenAI'),
+              patch('hermes_cli.plugins.discover_plugins',return_value=None),
+              patch('vibe_bridge.provider_profile.load_settings',return_value=dict(vibe='test',python='test')),
+              patch('vibe_bridge.provider_profile.turn_services', side_effect=services)):
+            agent = AIAgent(api_key='synthetic',base_url='https://example.invalid/v1',
+                            model='mistral-5-0-nano',quiet_mode=True,
+                            skip_context_files=True,skip_memory=True,enabled_toolsets=['acp_test'],max_iterations=5)
+            agent.provider = agent.requested_provider = 'mistral-acp'
+            agent._fallback_chain = []
+            agent.client = profile.create_agent_client(agent)
+            self.addCleanup(agent.client.finish_turn)
+            agent._create_request_openai_client = lambda **kw: profile.create_agent_client(agent)
+            result = agent.run_conversation('Use the probe clock.')
+        self.assertEqual(histories, [[], ['MIDDAY']])
+        self.assertEqual(calls, [{}])
+        self.assertIn('MIDDAY', result['final_response'])
+
     def test_switch_resumes_after_tool(self):
         from types import SimpleNamespace
         from run_agent import AIAgent
@@ -124,8 +189,8 @@ h.drain_log_queue()
         echo = dict(sessionUpdate='tool_call_update', toolCallId='a', status='failed')
         for strict in (False, True):
             self.exercise([denial,echo],strict,'switch' if strict else 'answer')
-            self.exercise([denial,dict(echo,status='completed')],strict,'block')
-            self.exercise([denial,dict(echo,_meta={'tool_name':'edit'})],strict,'block')
+            self.exercise([denial,dict(echo,status='completed')],strict,'block' if strict else 'retry')
+            self.exercise([denial,dict(echo,_meta={'tool_name':'edit'})],strict,'block' if strict else 'retry')
 
     def test_pre_prompt_failure_allows_switch(self):
         from vibe_bridge.provider_turn import ProviderTurn

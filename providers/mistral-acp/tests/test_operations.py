@@ -17,7 +17,15 @@ from vibe_bridge.provider_profile import VibeBridgeProfile
 
 
 class Operations(unittest.TestCase):
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='true')
     def test_empty_end_turn_is_a_provider_failure(self):
+        self._empty_end_turn_is_a_provider_failure(strict=True)
+
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='false')
+    def test_permissive_empty_end_turn_is_a_provider_failure(self):
+        self._empty_end_turn_is_a_provider_failure(strict=False)
+
+    def _empty_end_turn_is_a_provider_failure(self, strict):
         from vibe_bridge.provider_profile import register
         from vibe_bridge.completion_driver import CompletionDriver, DriverError
         from test_acp_session import EVENT_PEER
@@ -32,12 +40,20 @@ class Operations(unittest.TestCase):
                     with self.assertRaises(DriverError) as caught:
                         driver.create(model='m', messages=[{'role':'user','content':'hi'}], stream=stream)
                     verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
-                    self.assertFalse(verdict.retryable)
-                    self.assertEqual(verdict.should_fallback, safe)
+                    self.assertEqual(verdict.retryable, not strict)
+                    self.assertEqual(verdict.should_fallback, strict and safe)
                     self.assertEqual(verdict.error_context['acp_failure'],
                                      'empty_response' if safe else 'prompt_uncertain')
 
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='true')
     def test_recovery_boundary(self):
+        self._recovery_boundary(strict=True)
+
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='false')
+    def test_permissive_recovery_boundary(self):
+        self._recovery_boundary(strict=False)
+
+    def _recovery_boundary(self, strict):
         from vibe_bridge.provider_profile import register
         profile = register()
         @contextmanager
@@ -66,9 +82,10 @@ class Operations(unittest.TestCase):
                     verdict = classify_api_error(exc, provider=profile.name, model='m')
                     self.assertEqual(getattr(exc, 'acp_failure', None), phase, type(exc).__name__)
                     self.assertEqual(verdict.error_context.get('acp_failure'), phase, verdict.reason)
-                    self.assertEqual(verdict.retryable, phase == 'setup_transport')
+                    self.assertEqual(verdict.retryable, phase == 'setup_transport' or
+                                     (not strict and phase == 'prompt_uncertain'))
                     self.assertEqual(verdict.should_fallback, phase == 'setup_transport')
-                    if phase == 'prompt_uncertain':
+                    if strict and phase == 'prompt_uncertain':
                         from agent.turn_failure_copy import nonretryable_copy
                         copy = nonretryable_copy(verdict, provider=profile.name, model='m', summary=str(exc))
                         self.assertIn('could not confirm', copy)
@@ -83,7 +100,15 @@ class Operations(unittest.TestCase):
                                 patch('agent.turn_api_error.settle_delivered_partial',return_value=None):
                             self.assertEqual(settle_unrecovered_error(**args).action,'return')
                         agent._try_activate_fallback.assert_not_called()
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='false')
+    def test_retry_after_tool(self):
+        self._rpc_after_tool(strict=False)
+
+    @patch.dict(os.environ, MISTRAL_ACP_STRICT='true')
     def test_internal_rpc_failure_after_tool(self):
+        self._rpc_after_tool(strict=True)
+
+    def _rpc_after_tool(self, strict):
         from vibe_bridge.provider_profile import register
         from vibe_bridge.completion_driver import CompletionDriver, DriverError
         profile = register()
@@ -122,9 +147,9 @@ print(json.dumps(dict(jsonrpc='2.0', id=r['id'], error=dict(code=code, message='
                 self.assertEqual(results, ['noon'])
                 exc = caught.exception
                 verdict = classify_api_error(exc, provider=profile.name, model='m')
-                self.assertFalse(verdict.retryable)
+                self.assertEqual(verdict.retryable, not strict and scenario not in ('cancel', 'cancelled_tool'))
                 self.assertNotIn('PRIVATE_DATA', str(exc) + str(verdict))
-                self.assertEqual(verdict.should_fallback, scenario == 'clean')
+                self.assertEqual(verdict.should_fallback, strict and scenario == 'clean')
                 self.assertIn('-32800' if scenario == 'cancel' else '-32603', str(exc))
                 if scenario == 'native':
                     self.assertIn('unsafe_tool', str(exc))
@@ -132,7 +157,7 @@ print(json.dumps(dict(jsonrpc='2.0', id=r['id'], error=dict(code=code, message='
                     self.assertIn('broker_interrupted', str(exc))
                 if scenario == 'missing':
                     self.assertIn('incomplete_history', str(exc))
-                if scenario == 'clean':
+                if strict and scenario == 'clean':
                     agent = Mock(provider=profile.name, model='m')
                     args = dict.fromkeys(inspect.signature(settle_unrecovered_error).parameters)
                     retry = SimpleNamespace(provider_stale_refresh_attempted=True)

@@ -507,6 +507,10 @@ class ACPSession:
                     site = 'acp_session:prompt'
                 elif anomaly:
                     failure, site = anomaly + '_recovered', 'acp_session:prompt'
+                elif not self.strict and 'not_started' in states:
+                    failure, site = 'skill_preflight_recovered', 'acp_session:prompt'
+                elif not self.strict and 'denied' in states:
+                    failure, site = 'denial_recovered', 'acp_session:prompt'
                 return PromptResult(answer, result.get('stopReason'), usage, context)
         except BaseException as exc:
             # ACP updates carry session IDs, not turn IDs: a late chunk cannot
@@ -546,10 +550,9 @@ class ACPSession:
                 self._turn_usage.pop(sid, None)
             if failure:
                 summary = 'unsafe_tool ' + diagnostic if diagnostic else 'prompt'
-                log = _LOG.info if failure.endswith('_recovered') else _LOG.warning
-                log('ACP %s outcome=%s strict=%s trace=%s',
-                    summary, failure, self.strict,
-                    f'{self._proc.pid}.{trace.serial}' if trace else 'off')
+                _LOG.warning('ACP %s outcome=%s strict=%s trace=%s',
+                             summary, failure, self.strict,
+                             f'{self._proc.pid}.{trace.serial}' if trace else 'off')
                 if trace:
                     trace.emit(_LOG, self._proc.pid, summary, site, failure, calls, details,
                                self._diagnostics.directory)

@@ -31,16 +31,21 @@ Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The pr
 
 The registered provider reports `acp_failure` to Hermes. `setup_transport`
 (a disconnect or stall before prompting) permits retry and fallback. Other
-setup failures allow a switch without retry. After prompting, internal RPC
-errors (`-32603`), token/turn limits, blank `end_turn` responses and strict
-mode anomalies permit fallback **without retry** only
-when the ACP tool monitor reports no unsafe outcome, all current tool calls
-and results match the history, and the broker can close admission while idle
-without a prior interruption. Hermes continues from that history; the bridge
-does not reissue tools or prevent a new model from requesting another action.
+setup failures allow a switch without retry.
 
-Unknown prompt outcomes (including EOF), cancellation, rejected prompts,
-and incomplete recovery histories do not authorize replay. No classification
+- `MISTRAL_ACP_STRICT=false` (default): like main, offer a failed prompt to
+  Hermes for same-route retry, not an immediate provider switch. This includes
+  RPC failures, blank or incomplete responses, lost connections and **uncertain
+  tool outcomes**, even with incomplete history. A retry uses a fresh session
+  and the history supplied by Hermes. **An action may run twice** if it already
+  took effect. A retry does not mean the previous attempt was safe or successful.
+- `true`: permit fallback without retry for internal RPC errors (`-32603`),
+  token/turn limits, blank responses and strict anomalies only with complete
+  matching history and no unsafe outcome. Uncertain outcomes stay blocked.
+
+Neither mode retries explicit cancellation, rejected prompts or a busy or
+interrupted tool broker. Tool permissions and execution remain with Hermes.
+No classification
 requests credential rotation. Check side effects before resubmitting. These
 hints require Hermes's provider classification hook. Prompt worker errors
 report bounded categories, numeric RPC codes when available and a completed
@@ -78,6 +83,12 @@ Set `MISTRAL_ACP_LOG_LEVEL=DEBUG` in the Hermes process environment before
 startup for bounded per-call diagnostics. The `vibe_bridge.acp_session`
 logger otherwise inherits the host level; `WARNING` gives a short failure
 summary, `INFO` adds timings, and `ERROR` or `CRITICAL` suppress warnings.
+For reporting, count `ACP prompt outcome=*_recovered` warnings as responses
+kept after an anomaly (lookup, skill preflight, denial or denial echo).
+`ACP recovery action=retry_allowed` is a separate failed-attempt warning,
+not confirmation of a retry or final delivery. `duplicate_risk=true` flags
+uncertain effects. Do not count the associated ACP diagnostic as another
+failed request; check Hermes's final outcome separately.
 A DEBUG connector also writes bounded traces to the profile's
 `storage/hermes-vibe-bridge/diagnostics/acp-trace-*.log` (private files,
 latest 100). This works with INFO host handlers; it does not lower their
