@@ -250,6 +250,25 @@ class Bridge:
                     raise DetachedWait(FALLBACK_ONLY)
         raise BridgeError('unconfirmed tool cancellation')
 
+    def seal_for_summary(self, call_id):
+        """Retire the final handoff without releasing another tool-loop step."""
+        with self._lock:
+            item = self._pending.get(call_id)
+            if item is not None and item.on_cancel is not None and not self._closed:
+                self._close_locked()
+                return True
+            detached = self._detached
+            if detached is None or detached.call.id != call_id:
+                return False
+        # A peer withdrawal is safe only after confirmed retirement. A host
+        # stop can still revoke the handoff while we wait.
+        ready = detached.done.wait(30)
+        with self._lock:
+            if self._detached is not detached or not ready or not detached.recoverable:
+                return False
+            self._close_locked()
+            return True
+
     def reject_replay(self, call_id):
         """Seal before fallback only if all remaining calls are undispatched."""
         with self._lock:

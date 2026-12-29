@@ -23,6 +23,8 @@ Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The pr
 
 ## ACP turn behavior
 
+- At the iteration limit the bridge recognizes Hermes's exact final user nudge (`session_rules.turns.MAX_ITERATIONS_SUMMARY_REQUEST`), not a phrase anywhere in history. Relay metadata is not required. This signal can only restrict tools: pasting the same instruction verbatim also requests a text-only response. A parked call needs a matching recorded result and a valid handoff. The bridge closes the old loop without resuming it, imports the supplied history into a fresh session on the same model with no Hermes tools and the native deny-all policy, and retains the original turn deadline. Recheck the nudge and message shape on Hermes upgrades.
+
 - The bridge reads `thinking` choices after model selection. It requests the nearest advertised level at or below the mapped effort (`minimal` → `low`, `xhigh`/`ultra`/`persistent` → `max`). If choices are absent, only the known Mistral 5 Flash/Nano aliases have a fallback (`low`, `high`, `max`). An explicit effort requires a safe match and confirmation before prompting. Unset, disabled or `none` leaves Vibe's default unchanged.
 - After leading whitespace, `/` and `$` followed by a letter or underscore are reserved for Vibe commands and skills. Start with explanatory text to discuss a path or invocation literally. The bridge does not rewrite prompts.
 - Cancelling a turn sends a best-effort ACP `session/cancel` for outstanding prompts before closing the transport. Ordinary request cleanup does not interrupt a parked tool call.

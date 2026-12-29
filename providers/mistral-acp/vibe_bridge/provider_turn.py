@@ -12,6 +12,19 @@ from vibe_bridge.policy import checked_policy, UnsupportedVibe
 from vibe_bridge.timeout_policy import TurnTimeouts
 
 
+def _iteration_summary(messages):
+    # Relay's call_role is not a chat-completions parameter. Match only the
+    # exact final Hermes nudge. This can remove capabilities, never grant them.
+    if not (isinstance(messages, list) and messages and isinstance(messages[-1], dict)
+            and messages[-1].get('role') == 'user'):
+        return False
+    try:
+        from session_rules.turns import MAX_ITERATIONS_SUMMARY_REQUEST
+    except ImportError:
+        return False
+    return messages[-1].get('content') == MAX_ITERATIONS_SUMMARY_REQUEST
+
+
 def normalize_tools(tools):
     if tools is None:
         return []
@@ -83,6 +96,15 @@ class ProviderTurn:
         try:
             if self._closed:
                 raise RuntimeError('provider turn is closed')
+            if _iteration_summary(kwargs.get('messages')):
+                self._check_owner()
+                if self._driver is not None:
+                    self._deadline = self._driver.retire_for_summary(kwargs['model'], kwargs['messages'])
+                    self._driver.shutdown()
+                    self._stack.close()
+                    self._driver = None
+                for key in ('tools', 'tool_choice', 'parallel_tool_calls'):
+                    kwargs.pop(key, None)
             tools=normalize_tools(kwargs.get('tools'))
             if self._driver is not None and tools != self._tools:
                 raise ValueError('tools changed during the active Vibe turn')

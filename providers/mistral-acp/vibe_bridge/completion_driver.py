@@ -159,6 +159,27 @@ class CompletionDriver:
             error.acp_tool = name
             raise error
 
+    def retire_for_summary(self, messages):
+        """Do not wake the model with the final result: it could request more tools."""
+        self._stop_if_unregistered()
+        self._raise_if_expired(include_model=False)
+        history = messages[:-1]
+        results = [row for row in history if row.get('role') == 'tool'
+                   and row.get('tool_call_id') == self._pending_wire]
+        calls = [call for row in history if row.get('role') == 'assistant'
+                 for call in row.get('tool_calls') or [] if call.get('id') == self._pending_wire]
+        if (self._pending is None or len(results) != 1 or len(calls) != 1
+                or not isinstance(results[0].get('content'), str)):
+            raise DriverError('unverified tool result before summary')
+        fn = calls[0]['function']
+        if tool_call_identity(fn['name'], fn['arguments']) != self._pending_identity:
+            raise DriverError('tool identity changed before summary')
+        if not self.broker.seal_for_summary(self._pending):
+            self._stop_if_unregistered()
+            raise DriverError('unconfirmed handoff before summary')
+        self._done = True
+        return self._turn_started + self._timeouts.turn
+
     def create(self, *, model, messages, stream=False, **kwargs):
         if self._done:
             raise DriverError('session turn already completed')
