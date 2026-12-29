@@ -7,6 +7,10 @@ import threading
 import time
 
 
+class DetachedWait(Exception):
+    """The peer stopped waiting, but Hermes still owns this call."""
+
+
 class BridgeError(RuntimeError):
     pass
 
@@ -26,6 +30,9 @@ class _Pending:
     result: object = None
     error: str | None = None
     on_cancel: object = None
+    registered: float = field(default_factory=time.monotonic)
+    retire_wait: object = None
+    recoverable: bool = False
 
 
 class Bridge:
@@ -40,6 +47,7 @@ class Bridge:
         self._interrupted = False
         self._closed = False
         self._has_result = False
+        self._detached = None
 
     def call(self, name, arguments, *, timeout, session=None, request_id=None):
         if name not in self._allowed or not isinstance(arguments, dict) or timeout <= 0:
@@ -105,7 +113,7 @@ class Bridge:
             callback()
         return True
 
-    def cancel(self, session, request_id):
+    def cancel(self, session, request_id, *, reason=None):
         if not isinstance(session, str) or type(request_id) not in (str, int):
             return False
         key = (session, type(request_id), request_id)
@@ -123,13 +131,35 @@ class Bridge:
             if item is None:
                 return False
             item.error = 'tool call cancelled'
-            item.done.set()
             callback = item.on_cancel
+            # Vibe 3.2.7 reports the outer cap as generic caller cancellation. Only a
+            # dispatched request near the nested-call cap can retire its peer.
+            # Never apply this to host cancellation, close or broker expiry.
+            elapsed = time.monotonic() - item.registered
+            if (reason in ('caller cancelled', 'timed out after 60.0s', 'timed out after 60s')
+                    and item.retire_wait is not None and 58 <= elapsed <= 62
+                    and not self._closed and not self._pending):
+                self._closed = True
+                self._detached = item
+                retire = item.retire_wait
+            else:
+                retire = None
+                item.done.set()
+        if retire is not None:
+            try:
+                item.recoverable = retire() is True
+                if item.recoverable:
+                    return True
+            except Exception:
+                # Unconfirmed teardown must still interrupt the owner.
+                item.recoverable = False
+            finally:
+                item.done.set()
         if callback is not None:
             callback()
         return True
 
-    def on_cancel(self, call_id, callback):
+    def on_cancel(self, call_id, callback, *, retire_wait=None):
         if not callable(callback):
             raise ValueError('cancel callback must be callable')
         with self._lock:
@@ -139,6 +169,7 @@ class Bridge:
             if item.on_cancel is not None:
                 raise BridgeError('cancel callback already bound')
             item.on_cancel = callback
+            item.retire_wait = retire_wait
             return True
 
     def is_pending(self, call_id):
@@ -160,11 +191,18 @@ class Bridge:
     def resolve(self, call_id, result):
         with self._lock:
             item = self._pending.pop(call_id, None)
-            if item is None:
+            if item is not None:
+                item.result = result
+                self._has_result = True
+                item.done.set()
+                return
+            detached = self._detached
+            if detached is None or detached.call.id != call_id:
                 raise BridgeError('unknown or expired call')
-            item.result = result
-            self._has_result = True
-            item.done.set()
+            self._detached = None
+        if detached.done.wait(30) and detached.recoverable:
+            raise DetachedWait()
+        raise BridgeError('unconfirmed tool cancellation')
 
     def reject_replay(self, call_id):
         """Seal before fallback only if all remaining calls are undispatched."""

@@ -3,6 +3,9 @@ from contextlib import ExitStack
 import copy
 import inspect
 import threading
+import logging
+import time
+from vibe_bridge.completion_driver import DriverError, ResumeCompletedTool
 from types import SimpleNamespace
 from vibe_bridge.lazy_driver import LazyContextDriver
 from vibe_bridge.policy import checked_policy, UnsupportedVibe
@@ -61,6 +64,7 @@ class ProviderTurn:
         self._tools=None
         self._create_lock=threading.Lock()
         self._closed=False
+        self._deadline=None
     def create(self, **kwargs):
         if not self._create_lock.acquire(blocking=False):
             raise RuntimeError('concurrent completion on one turn')
@@ -70,15 +74,34 @@ class ProviderTurn:
             tools=normalize_tools(kwargs.get('tools'))
             if self._driver is not None and tools != self._tools:
                 raise ValueError('tools changed during the active Vibe turn')
-            if self._driver is None:
-                if supports_keyword(self.services_factory, 'timeouts'):
-                    services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
-                else:
-                    services=self._stack.enter_context(self.services_factory(tools))
-                self._tools=tools
-                self._driver=LazyContextDriver(services.broker,services.session_factory,
-                    interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
-            return self._driver.create(**kwargs)
+            while True:
+                if self._closed:
+                    raise DriverError('turn cancelled')
+                if self._driver is None:
+                    if supports_keyword(self.services_factory, 'timeouts'):
+                        services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
+                    else:
+                        services=self._stack.enter_context(self.services_factory(tools))
+                    if self._closed:
+                        self._stack.close()
+                        raise DriverError('turn cancelled')
+                    self._tools=tools
+                    self._driver=LazyContextDriver(services.broker,services.session_factory,
+                        interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
+                    if self._deadline is not None:
+                        self._driver.turn_deadline = self._deadline
+                try:
+                    return self._driver.create(**kwargs)
+                except ResumeCompletedTool as resume:
+                    if self._deadline is None:
+                        self._deadline = resume.deadline
+                    self._driver.shutdown()
+                    self._stack.close()
+                    self._driver = None
+                    if time.monotonic() >= self._deadline:
+                        raise DriverError('Vibe turn timed out')
+                    logging.getLogger('vibe_bridge.acp_session').warning(
+                        'ACP recovery action=reimport_result reason=nested_tool_wait_expired')
         except Exception as exc:
             from vibe_bridge.acp_session import ACPTransportError
             # Once a prompt worker exists, even a lost first byte is ambiguous.

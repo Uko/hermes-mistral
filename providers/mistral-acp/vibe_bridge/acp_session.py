@@ -555,9 +555,21 @@ class ACPSession:
                     trace.emit(_LOG, self._proc.pid, summary, site, failure, calls, details,
                                self._diagnostics.directory)
 
+    def retire_tool_wait(self, sid):
+        """Discard only the disposable peer, never accept its stale answer."""
+        with self._lock:
+            states = self._turn_tools.get(sid, {}).values()
+            if (self._closed or sid in self._unusable_sessions or 'bridge' not in states
+                    or any(state not in _SAFE_STATES for state in states)
+                    or (self.strict and 'denial_echo' in states)):
+                return False
+            self._unusable_sessions.add(sid)
+        self.close()
+        return True
+
     def close(self):
         closing = time.monotonic()
-        # Only turn teardown closes the transport. Serialize cancel and EOF
+        # Only peer retirement or turn teardown can close the transport. Serialize cancel and EOF
         # with prompt writes; ordinary request cleanup leaves parked tools alone.
         with self._write_lock:
             if self._closed:

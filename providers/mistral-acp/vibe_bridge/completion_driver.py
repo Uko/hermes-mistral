@@ -8,7 +8,7 @@ import string
 import threading
 import time
 from types import SimpleNamespace
-from vibe_bridge.broker import BridgeError
+from vibe_bridge.broker import BridgeError, DetachedWait
 from vibe_bridge.tool_identity import tool_call_identity
 from vibe_bridge.timeout_policy import TurnTimeouts
 
@@ -18,6 +18,14 @@ from vibe_bridge.timeout_policy import TurnTimeouts
 RECONCILED_FAILURES = frozenset({
     'internal_rpc', 'empty_response', 'strict_denial_echo', 'incomplete_stop',
 })
+
+
+class ResumeCompletedTool(Exception):
+    """Internal continuation, not a host retry."""
+
+    def __init__(self, deadline):
+        super().__init__('completed tool requires a fresh session')
+        self.deadline = deadline
 
 
 class DriverError(RuntimeError):
@@ -158,6 +166,17 @@ class CompletionDriver:
                 raise DriverError('missing or ambiguous matching tool result' + details)
             try:
                 self.broker.resolve(self._pending, matches[0]['content'])
+            except DetachedWait:
+                self._raise_if_expired(include_model=False)
+                from vibe_bridge.recovery import prepare_recovery
+                context = prepare_recovery(messages).context
+                if (len(context.recovered_tool_calls) != 1
+                        or messages[-1] is not matches[0]
+                        or messages[-2]['tool_calls'][0]['id'] != self._pending_wire
+                        or tool_call_identity(*context.recovered_tool_calls[0][1:]) != self._pending_identity):
+                    raise DriverError('unverified detached tool result')
+                self._done = True
+                raise ResumeCompletedTool(self._turn_started + self._timeouts.turn) from None
             except BridgeError as exc:
                 raise DriverError('tool call expired') from exc
             self._completed.append((self._pending_wire, self._pending_identity,
@@ -228,7 +247,9 @@ class CompletionDriver:
                     self.broker.cancel_call(call.id)
                     error.acp_failure = 'prompt_uncertain'
                 raise error
-            if not self.broker.on_cancel(call.id, self._interrupt_owner):
+            retire = getattr(self.session, 'retire_tool_wait', None)
+            if not self.broker.on_cancel(call.id, self._interrupt_owner,
+                                         retire_wait=(lambda: retire(self.sid)) if retire else None):
                 continue
             self._pending = call.id
             self._pending_identity = tool_call_identity(call.name, call.arguments)

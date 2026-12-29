@@ -69,7 +69,7 @@ class MCPBridge:
                     if method == 'notifications/cancelled' and 'id' not in request:
                         params = request.get('params')
                         if isinstance(params, dict) and 'requestId' in params:
-                            owner.broker.cancel(session, params['requestId'])
+                            owner.broker.cancel(session, params['requestId'], reason=params.get('reason'))
                         result = {}
                     elif method == 'tools/list':
                         result = {'tools': owner.tools}
