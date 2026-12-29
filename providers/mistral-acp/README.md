@@ -78,10 +78,14 @@ are `true` and `false` (default); invalid values fail session setup.
 
 An MCP cancellation withdraws Vibe's request, not Hermes's permission to
 finish an operation it already owns. Before handoff the bridge discards the
-call. After handoff it seals the old broker and retires the peer if the ACP
-trace is safe and there is no competing work. Only a verified, matching
-Hermes result can resume the turn in a fresh session. A host stop or deadline
-still wins. Ambiguous or unsafe cases do not resume.
+call. After handoff it seals the old broker and discards queued siblings
+that never reached Hermes. A matching result can resume in a fresh session
+only after safe peer retirement. A coded, terminal native web search miss
+and a missing shell binding rejected before dispatch do not block retirement.
+A reconciled strict denial echo permits fallback after result verification,
+not another attempt on the same peer. Unconfirmed effects block continuation
+without turning the peer withdrawal into a host interrupt. A real host stop
+or deadline still wins.
 
 Neither the peer's reason string nor elapsed time authorizes recovery.
 `peer_wait=detached` logs elapsed time for diagnosis; `action=reimport_result`

@@ -104,6 +104,12 @@ class CompletionDriver:
         start = len(messages) - 2 * len(self._completed)
         if start < 1 or not isinstance(messages[start - 1], dict) or messages[start - 1].get('role') != 'user':
             return False
+        return self._prior_results_match(messages)
+
+    def _prior_results_match(self, messages):
+        start = len(messages) - 2 * len(self._completed)
+        if start < 1:
+            return False
         try:
             for index, (wire, identity, digest) in enumerate(self._completed):
                 offset = start + 2 * index
@@ -166,7 +172,7 @@ class CompletionDriver:
                 raise DriverError('missing or ambiguous matching tool result' + details)
             try:
                 self.broker.resolve(self._pending, matches[0]['content'])
-            except DetachedWait:
+            except DetachedWait as withdrawn:
                 self._raise_if_expired(include_model=False)
                 from vibe_bridge.recovery import prepare_recovery
                 context = prepare_recovery(messages).context
@@ -176,6 +182,16 @@ class CompletionDriver:
                         or tool_call_identity(*context.recovered_tool_calls[0][1:]) != self._pending_identity):
                     raise DriverError('unverified detached tool result')
                 self._done = True
+                if withdrawn.args:
+                    from vibe_bridge.broker import FALLBACK_ONLY
+                    error = DriverError('peer withdrew during tool handoff')
+                    if withdrawn.args == (FALLBACK_ONLY,) and self._prior_results_match(messages[:-2]):
+                        error.acp_failure = 'strict_denial_echo'
+                        logging.getLogger('vibe_bridge.acp_session').warning(
+                            'ACP recovery action=fallback_allowed failure=strict_denial_echo')
+                    else:
+                        error.acp_failure = 'prompt_uncertain'
+                    raise error from None
                 raise ResumeCompletedTool(self._turn_started + self._timeouts.turn) from None
             except BridgeError as exc:
                 raise DriverError('tool call expired') from exc

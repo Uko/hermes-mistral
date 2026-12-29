@@ -8,6 +8,10 @@ import threading
 import time
 
 
+# Only a local retirement verdict, never derived from MCP cancellation text.
+FALLBACK_ONLY = object()
+
+
 class DetachedWait(Exception):
     """The peer stopped waiting, but Hermes still owns this call."""
 
@@ -34,6 +38,7 @@ class _Pending:
     registered: float = field(default_factory=time.monotonic)
     retire_wait: object = None
     recoverable: bool = False
+    fallback_only: bool = False
 
 
 class Bridge:
@@ -141,8 +146,11 @@ class Bridge:
             # Binding the owner at handoff, not peer text or elapsed time,
             # determines whether the host operation can outlive the peer.
             if (item.on_cancel is not None and item.retire_wait is not None
-                    and not self._closed and not self._pending):
-                self._closed = True
+                    and not self._closed
+                    and not any(other.on_cancel is not None for other in self._pending.values())):
+                # One host handoff per driver. Seal and wake undispatched siblings
+                # before releasing the lock, including a dequeued but unbound call.
+                self._close_locked()
                 self._detached = item
                 cancelled_at = time.monotonic()
                 retire = item.retire_wait
@@ -151,20 +159,26 @@ class Bridge:
                 item.done.set()
         if retire is not None:
             try:
-                safe = retire() is True
+                verdict = retire()
             except Exception:
-                safe = False
+                verdict = False
             with self._lock:
                 if self._detached is not item:
                     return True  # host shutdown already won
-                item.recoverable = safe
+                item.recoverable = verdict is True
+                item.fallback_only = verdict is FALLBACK_ONLY
                 item.done.set()
-            if safe:
+            if item.recoverable:
                 logging.getLogger('vibe_bridge.acp_session').info(
                     'ACP peer_wait=detached elapsed_ms=%d',
                     round((cancelled_at - item.registered) * 1000))
-                return True
-        if callback is not None:
+            else:
+                logging.getLogger('vibe_bridge.acp_session').warning(
+                    'ACP peer_wait=%s elapsed_ms=%d',
+                    'fallback_pending' if item.fallback_only else 'uncertain',
+                    round((cancelled_at - item.registered) * 1000))
+            return True
+        if callback is not None and item.retire_wait is None:
             callback()
         return True
 
@@ -216,6 +230,8 @@ class Bridge:
                 self._detached = None
                 if ready and detached.recoverable:
                     raise DetachedWait()
+                if ready and detached.fallback_only:
+                    raise DetachedWait(FALLBACK_ONLY)
         raise BridgeError('unconfirmed tool cancellation')
 
     def reject_replay(self, call_id):

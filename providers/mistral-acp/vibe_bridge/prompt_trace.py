@@ -7,7 +7,7 @@ import time
 _serial = itertools.count(1)
 _CODES = ('unknown_skill', 'invalid_skill_content', 'skill_read_failed', 'sandbox_lost',
           'tool_denied', 'permission_denied', 'tool_not_found', 'tool_disabled',
-          'invalid_arguments', 'invalid_params', 'timeout', 'tool_error',
+          'invalid_arguments', 'invalid_params', 'timeout', 'tool_error', 'capability_unavailable',
           'command_failed', 'tool_execution_error', 'cancelled', 'internal_error', 'unknown_tool')
 
 
@@ -65,7 +65,7 @@ class PromptTrace:
             elif name in self.tools:
                 label = 'bare:' + name
         effect = meta.get('effect_kind') if isinstance(meta, dict) else None
-        if effect not in ('tool', 'file_read', 'file_write', 'file_edit', 'shell', 'command', 'search', 'skill'):
+        if effect not in ('tool', 'file_read', 'file_write', 'file_edit', 'shell', 'command', 'search', 'skill', 'web_search'):
             effect = 'missing' if effect is None else 'other'
         if len(history) == 8:
             history.pop(2)  # keep the opening pair and the six latest events

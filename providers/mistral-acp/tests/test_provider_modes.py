@@ -27,7 +27,7 @@ class Modes(unittest.TestCase):
         profile = register()
         with patch.dict(os.environ, MISTRAL_ACP_STRICT=str(strict).lower()), ACPSession(
                 [sys.executable, '-u', '-c', peer, json.dumps(events+[reply])],
-                native_names=['skill','bash','read_file'], tools=['terminal']) as session:
+                native_names=['skill','bash','read_file','web_search'], tools=['terminal']) as session:
             driver = CompletionDriver(broker, session, 's', context_guard=lambda *args: True)
             def run():
                 return driver.create(model='m', messages=[{'role':'user','content':'hi'}])
@@ -39,6 +39,16 @@ class Modes(unittest.TestCase):
                 verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
                 self.assertEqual(verdict.should_fallback, expect == 'switch')
                 self.assertEqual(verdict.retryable, expect == 'retry')
+
+    def test_coded_search_miss_and_unbound_shell(self):
+        for strict in (True, False):
+            self.exercise([failed('web_search', 'web_search', 'search_failed')], strict, 'answer')
+            self.exercise([failed('bash', 'shell', 'capability_unavailable')], strict, 'answer')
+        self.exercise([failed('web_search', 'shell', 'search_failed')], True, 'block')
+        self.exercise([failed('bash', 'shell', 'command_failed')], True, 'block')
+        started = dict(failed('bash', 'shell'), status='in_progress', rawOutput=None)
+        self.exercise([started, dict(failed('bash', 'shell', 'capability_unavailable'),
+                                    sessionUpdate='tool_call_update')], True, 'block')
 
     def test_expected_routing_miss(self):
         bare = failed('terminal', 'tool', 'capability_unavailable')
@@ -198,7 +208,10 @@ h.drain_log_queue()
     def test_switch_on_immediate_replay_preserves_original_result(self):
         self._switch_after_tool(replay=True)
 
-    def _switch_after_tool(self, *, replay):
+    def test_switch_when_peer_withdraws_after_denial_echo(self):
+        self._switch_after_tool(replay=False, withdraw=True)
+
+    def _switch_after_tool(self, *, replay, withdraw=False):
         from types import SimpleNamespace
         from run_agent import AIAgent
         from tools.registry import registry
@@ -206,14 +219,25 @@ h.drain_log_queue()
         calls, resumed = [], []
         name = 'probe_clock'
         schema = dict(name=name, description='Fixture clock', parameters=dict(type='object', properties={}))
-        registry.register(name=name, toolset='acp_test', schema=schema,
-                          handler=lambda args, **kw: calls.append(args) or 'MIDDAY')
+        def handle(args, **kw):
+            calls.append(args)
+            if withdraw:
+                self.assertTrue(broker.cancel('mcp', 1))
+            return 'MIDDAY'
+        registry.register(name=name, toolset='acp_test', schema=schema, handler=handle)
         self.addCleanup(lambda: registry.deregister(name))
         broker = Bridge([name])
         self.addCleanup(broker.close)
         class Peer(ACPSession):
             def request(self, *args, **kw):
-                broker.call(name, {}, timeout=10)
+                if withdraw:
+                    updates = [failed('bash', 'shell', 'tool_denied'),
+                               dict(sessionUpdate='tool_call_update', toolCallId='a', status='failed'),
+                               dict(sessionUpdate='tool_call', toolCallId='b', status='in_progress',
+                                    _meta={'tool_name':'mcp_hermes.hermes_probe_clock'})]
+                    for update in updates:
+                        self._record_tool_update(self._turn_tools['s'], update)
+                broker.call(name, {}, timeout=10, session='mcp', request_id=1)
                 return super().request(*args, **kw)
         with patch.dict(os.environ, MISTRAL_ACP_STRICT='true'):
             # A lookup miss is expected, but a truncated turn still requires fallback.

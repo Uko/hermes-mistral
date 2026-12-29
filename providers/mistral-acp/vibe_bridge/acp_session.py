@@ -325,6 +325,21 @@ class ACPSession:
                     and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
                 calls[cid] = 'not_started'
             elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
+                  and isinstance(name, str) and name in self._native_names
+                  and 'checkpoint_kind' not in meta and isinstance(error, dict)
+                  and 'code' not in output and isinstance(code, str) and code.strip()
+                  and code != 'tool_denied' and name == 'web_search'
+                  and meta.get('effect_kind') == 'web_search'):
+                # Terminal read-only search failure, not an in-flight update.
+                calls[cid] = 'read_failed'
+            elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
+                  and name == 'bash' and name in self._native_names
+                  and meta.get('effect_kind') == 'shell' and 'checkpoint_kind' not in meta
+                  and isinstance(error, dict) and 'code' not in output
+                  and code == 'capability_unavailable'):
+                # Stock harness rejected the missing binding before dispatch.
+                calls[cid] = 'not_started'
+            elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
                   and meta.get('effect_kind') == 'tool' and 'checkpoint_kind' not in meta
                   and self._native_names and name in self._bridge_names
                   and all(name.lower() != tool.lower() for tool in self._native_names)
@@ -560,11 +575,15 @@ class ACPSession:
         with self._lock:
             states = self._turn_tools.get(sid, {}).values()
             if (self._closed or sid in self._unusable_sessions or 'bridge' not in states
-                    or any(state not in _SAFE_STATES for state in states)
-                    or (self.strict and 'denial_echo' in states)):
+                    or any(state not in _SAFE_STATES for state in states)):
+                _LOG.warning('ACP retirement blocked reason=unconfirmed_or_inactive')
                 return False
+            fallback = self.strict and 'denial_echo' in states
             self._unusable_sessions.add(sid)
         self.close()
+        if fallback:
+            from vibe_bridge.broker import FALLBACK_ONLY
+            return FALLBACK_ONLY
         return True
 
     def close(self):

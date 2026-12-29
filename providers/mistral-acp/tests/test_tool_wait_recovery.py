@@ -90,6 +90,21 @@ class WaitRecovery(unittest.TestCase):
         self.assertEqual(self.create().choices[0].message.content, 'continued')
         self.assertEqual(self.history, [self.rows[:2], self.rows])
 
+    def test_withdraw_active_with_queued_sibling(self):
+        self.handoff()
+        broker = self.brokers[0]
+        with ThreadPoolExecutor(1) as pool:
+            queued = pool.submit(broker.call, 'clock', {'other':1}, timeout=3,
+                                 session='mcp', request_id=2)
+            # Dequeued, but not bound for dispatch to Hermes.
+            sibling = broker.next_call(timeout=1)
+            self.assertTrue(broker.cancel('mcp', 1))
+            self.assertFalse(broker.on_cancel(sibling.id, self.fail))
+            with self.assertRaises(BridgeError):
+                queued.result(timeout=1)
+        self.assertEqual(self.create().choices[0].message.content, 'continued')
+        self.assertEqual(self.history, [self.rows[:2], self.rows])
+
     def test_permissive(self):
         self.strict = False
         self.test_peer_withdrawal_resumes_once()
@@ -147,9 +162,29 @@ class WaitRecovery(unittest.TestCase):
     def test_unsafe_peer(self):
         self.safe = False
         self.park()
-        self.assertIsNone(self.client._turn)
-        with self.assertRaises(DriverError):
+        self.assertIsNotNone(self.client._turn)
+        with self.assertRaises(DriverError) as raised:
             self.create()
+        self.assertEqual(raised.exception.acp_failure, 'prompt_uncertain')
+        from vibe_bridge.provider_profile import classify_acp_error
+        self.assertFalse(classify_acp_error(raised.exception)['should_fallback'])
+        self.assertEqual(len(self.history), 1)
+
+    def test_reconciled_peer_failure_switches_without_retry(self):
+        from vibe_bridge.acp_session import ACPSession
+        from vibe_bridge.provider_profile import register
+        from agent.error_classifier import classify_api_error
+        session = SimpleNamespace(_lock=threading.Lock(), _closed=False, strict=True,
+            _unusable_sessions=set(), close=lambda: None,
+            _turn_tools={'s': {'a': 'denial_echo', 'b': 'bridge'}})
+        self.safe = ACPSession.retire_tool_wait(session, 's')
+        self.park()
+        with self.assertRaises(DriverError) as raised:
+            self.create()
+        verdict = classify_api_error(raised.exception, provider=register().name, model='m')
+        self.assertTrue(verdict.should_fallback)
+        self.assertFalse(verdict.retryable)
+        self.assertEqual(len(self.history), 1)
 
     def test_cancelled_during_wait(self):
         self.park()
@@ -191,9 +226,10 @@ class WaitRecovery(unittest.TestCase):
                     _unusable_sessions=set(), close=Mock(),
                     _turn_tools={'s': {'a': state, 'b': 'bridge'}})
                 safe = ACPSession.retire_tool_wait(session, 's')
-                self.assertEqual(safe, state == 'read_failed')
-                self.assertEqual(session.close.called, safe)
-                self.assertEqual('s' in session._unusable_sessions, safe)
+                from vibe_bridge.broker import FALLBACK_ONLY
+                self.assertIs(safe, FALLBACK_ONLY if state == 'denial_echo' else state == 'read_failed')
+                self.assertEqual(session.close.called, bool(safe))
+                self.assertEqual('s' in session._unusable_sessions, bool(safe))
 
     def test_missing_result(self):
         self.park()
