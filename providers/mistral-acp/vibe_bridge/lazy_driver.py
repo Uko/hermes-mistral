@@ -71,6 +71,11 @@ class LazyContextDriver:
     def prompt_started(self):
         return self._driver is not None and self._driver._started
 
+    def retire_for_summary(self, model, messages):
+        if model != self._model or not self.prompt_started:
+            raise DriverError('summary does not match the active turn')
+        return self._driver.retire_for_summary(messages)
+
     def close(self):
         """A per-request Hermes client close must not kill the parked turn."""
 
