@@ -65,6 +65,18 @@ class ProviderTurn:
         self._create_lock=threading.Lock()
         self._closed=False
         self._deadline=None
+        self._host_stop = threading.Event()
+
+    def mark_cancelled(self):
+        # Publish before teardown, which may block waiting for the ACP process.
+        self._host_stop.set()
+
+    def _check_owner(self):
+        if (self._host_stop.is_set() or self._closed
+                or getattr(self.agent, '_interrupt_requested', False) is True):
+            self.mark_cancelled()
+            raise DriverError('turn cancelled')
+
     def create(self, **kwargs):
         if not self._create_lock.acquire(blocking=False):
             raise RuntimeError('concurrent completion on one turn')
@@ -75,8 +87,7 @@ class ProviderTurn:
             if self._driver is not None and tools != self._tools:
                 raise ValueError('tools changed during the active Vibe turn')
             while True:
-                if self._closed:
-                    raise DriverError('turn cancelled')
+                self._check_owner()
                 if self._driver is None:
                     if supports_keyword(self.services_factory, 'timeouts'):
                         services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
@@ -91,8 +102,11 @@ class ProviderTurn:
                     if self._deadline is not None:
                         self._driver.turn_deadline = self._deadline
                 try:
-                    return self._driver.create(**kwargs)
+                    result = self._driver.create(**kwargs)
+                    self._check_owner()
+                    return result
                 except ResumeCompletedTool as resume:
+                    self._check_owner()
                     if self._deadline is None:
                         self._deadline = resume.deadline
                     self._driver.shutdown()
@@ -101,12 +115,12 @@ class ProviderTurn:
                     if time.monotonic() >= self._deadline:
                         raise DriverError('Vibe turn timed out')
                     logging.getLogger('vibe_bridge.acp_session').warning(
-                        'ACP recovery action=reimport_result reason=nested_tool_wait_expired')
+                        'ACP recovery action=reimport_result reason=peer_withdrew_wait')
         except Exception as exc:
             from vibe_bridge.acp_session import ACPTransportError
             # Once a prompt worker exists, even a lost first byte is ambiguous.
             # A parked tool resume belongs to that same prompt.
-            if self._closed:
+            if self._closed or self._host_stop.is_set():
                 exc.acp_failure = 'cancelled'
             elif not hasattr(exc, 'acp_failure'):
                 if self._driver is not None and self._driver.prompt_started:
@@ -121,6 +135,7 @@ class ProviderTurn:
     def close(self):
         """Hermes per-request cleanup must not close the turn's parked tool."""
     def shutdown(self):
+        self.mark_cancelled()
         if not self._closed:
             self._closed=True
             try:

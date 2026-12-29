@@ -63,6 +63,29 @@ class MCPBridgeTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(result[0][2]['result']['isError'])
 
+    def test_peer_cancellation_after_dispatch_releases_only_peer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import Mock
+        from vibe_bridge.broker import DetachedWait
+
+        session = self.initialize()
+        request = {'jsonrpc':'2.0', 'id':25, 'method':'tools/call',
+                   'params':{'name':'read', 'arguments':{}}}
+        stop = Mock()
+        retire = Mock(return_value=True)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.request, request, 'test-secret', session)
+            call = self.broker.next_call(timeout=1)
+            self.assertTrue(self.broker.on_cancel(call.id, stop, retire_wait=retire))
+            status, _, _ = self.request({'jsonrpc':'2.0', 'method':'notifications/cancelled',
+                                         'params':{'requestId':25}}, 'test-secret', session)
+            self.assertEqual(status, 202)
+            self.assertTrue(pending.result(timeout=3)[2]['result']['isError'])
+            retire.assert_called_once_with()
+            stop.assert_not_called()
+            with self.assertRaises(DetachedWait):
+                self.broker.resolve(call.id, 'completed')
+
     def test_unknown_tool_rejected_without_broker_call(self):
         from vibe_bridge.broker import BridgeError
         session = self.initialize()

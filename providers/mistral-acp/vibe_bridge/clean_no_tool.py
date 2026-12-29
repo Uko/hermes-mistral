@@ -80,21 +80,24 @@ class CleanNoToolClient:
             if not self._is_tool_handoff(result):
                 self._finish(turn)
             return result
-        except BaseException:
-            self._finish(turn)
+        except BaseException as exc:
+            self._finish(turn, cancelled=getattr(exc, 'acp_failure', None) == 'cancelled')
             raise
-    def _finish(self, turn, *, cancelled=False):
+    def _finish(self, turn=None, *, cancelled=False):
         with self._lock:
-            if self._turn is not turn:
+            if turn is None:
+                turn = self._turn
+            if turn is None or self._turn is not turn:
                 return
+            if cancelled and hasattr(turn, 'mark_cancelled'):
+                turn.mark_cancelled()
             self._turn = None
             self._cancelled = cancelled
         turn.shutdown()
+
     def cancel(self):
-        with self._lock:
-            turn = self._turn
-        if turn is not None:
-            self._finish(turn, cancelled=True)
+        self._finish(cancelled=True)
+
     def close(self):
         """Release request-scoped resources without cancelling the parked turn.
 

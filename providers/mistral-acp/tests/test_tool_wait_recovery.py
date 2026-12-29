@@ -1,5 +1,7 @@
-"""MCP wait expiry must not own the Hermes operation."""
+"""A peer withdrawing its MCP wait must not cancel a Hermes-owned operation."""
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -31,6 +33,10 @@ class WaitRecovery(unittest.TestCase):
             class Session:
                 strict = case.strict
                 def retire_tool_wait(self, sid):
+                    if hasattr(case, 'retiring'):
+                        case.retiring.set()
+                        if not case.release.wait(5):
+                            return False
                     return case.safe
 
                 def prompt(self, sid, text, *, timeout):
@@ -62,18 +68,21 @@ class WaitRecovery(unittest.TestCase):
     def create(self):
         return self.client.create(model='m', messages=self.rows, tools=self.tools)
 
-    def park(self, seconds=60, reason='caller cancelled'):
+    def handoff(self):
         call = self.create().choices[0].message.tool_calls[0]
         self.client.close()
         self.rows = self.rows + [
             {'role':'assistant','content':None,'tool_calls':[
                 {'id':call.id,'type':'function','function':vars(call.function)}]},
             {'role':'tool','tool_call_id':call.id,'content':'noon'}]
+
+    def park(self, seconds=60, reason='caller cancelled'):
+        self.handoff()
         with patch('vibe_bridge.broker.time') as clock:
             clock.monotonic.return_value = time.monotonic() + seconds
             self.assertTrue(self.brokers[0].cancel('mcp', 1, reason=reason))
 
-    def test_timeout_resumes_once(self):
+    def test_peer_withdrawal_resumes_once(self):
         self.park()
         self.assertIsNotNone(self.client._turn)
         with self.assertRaisesRegex(BridgeError, 'closed'):
@@ -83,16 +92,57 @@ class WaitRecovery(unittest.TestCase):
 
     def test_permissive(self):
         self.strict = False
-        self.test_timeout_resumes_once()
+        self.test_peer_withdrawal_resumes_once()
 
-    def test_ordinary_cancel(self):
-        self.park(1)
-        self.assertIsNone(self.client._turn)
+    def test_early_peer_cancel_without_reason(self):
+        self.park(1, None)
+        self.assertEqual(self.create().choices[0].message.content, 'continued')
+
+    def test_late_peer_cancel_is_not_host_stop(self):
+        self.park(300, 'user requested stop')
+        self.assertEqual(self.create().choices[0].message.content, 'continued')
+
+    def test_host_cancel_first(self):
+        self.handoff()
+        self.client.cancel()
+        self.assertFalse(self.brokers[0].cancel('mcp', 1))
+        with self.assertRaises(DriverError):
+            self.create()
         self.assertEqual(len(self.history), 1)
 
-    def test_explicit_stop_at_cap(self):
-        self.park(reason='user requested stop')
+    def test_host_cancel_while_peer_retires(self):
+        self.handoff()
+        self.retiring = threading.Event()
+        self.release = threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.brokers[0].cancel, 'mcp', 1)
+            try:
+                self.assertTrue(self.retiring.wait(2))
+                self.client.cancel()
+            finally:
+                self.release.set()
+            self.assertTrue(pending.result(timeout=3))
+        with self.assertRaises(DriverError):
+            self.create()
+        self.assertEqual(len(self.history), 1)
+
+    def test_agent_interrupted_before_reimport(self):
+        self.park(3)
+        self.client._turn.agent._interrupt_requested = True
+        with self.assertRaises(DriverError) as caught:
+            self.create()
+        self.assertEqual(caught.exception.acp_failure, 'cancelled')
+        self.assertEqual(len(self.history), 1)
+
+    def test_host_abort_revokes_detached_call(self):
+        self.handoff()
+        broker = self.brokers[0]
+        call_id, = broker._pending
+        self.assertTrue(broker.cancel('mcp', 1, reason='caller cancelled'))
+        self.assertTrue(broker.cancel_call(call_id))
         self.assertIsNone(self.client._turn)
+        with self.assertRaises(DriverError):
+            self.create()
 
     def test_unsafe_peer(self):
         self.safe = False

@@ -76,16 +76,16 @@ are `true` and `false` (default); invalid values fail session setup.
   identity or unresolved in-flight effect as safe. Strictness is independent
   of logging and does not change the API connector.
 
-Vibe 3.2.7 can abandon a nested MCP call while Hermes is still working.
-Its outer timer sends the generic `caller cancelled` reason, not a unique
-expiry signal. The bridge treats that reason or a 60-second SDK timeout as
-wait expiry only 58–62 seconds after registration, with one dispatched call,
-no competing work and a safe ACP trace. It seals the old broker and retires
-that session. Only a matching completed Hermes result can start a fresh
-session within the original turn budget. Look for `action=reimport_result`
-after the old session's `PromptCancelled`. Explicit host stops still cancel
-the turn; a generic peer cancellation in that window is indistinguishable
-from the timeout. Never infer that a remote action stopped from an ACP exit.
+An MCP cancellation withdraws Vibe's request, not Hermes's permission to
+finish an operation it already owns. Before handoff the bridge discards the
+call. After handoff it seals the old broker and retires the peer if the ACP
+trace is safe and there is no competing work. Only a verified, matching
+Hermes result can resume the turn in a fresh session. A host stop or deadline
+still wins. Ambiguous or unsafe cases do not resume.
+
+Neither the peer's reason string nor elapsed time authorizes recovery.
+`peer_wait=detached` logs elapsed time for diagnosis; `action=reimport_result`
+marks continuation after the old session's `PromptCancelled`.
 
 On a resumed turn, calls submitted before the first new tool result are
 checked against the imported batch. An immediate duplicate is blocked before

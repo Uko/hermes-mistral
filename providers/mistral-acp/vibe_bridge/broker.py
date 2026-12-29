@@ -1,6 +1,7 @@
 """In-process structured call broker. Not a transport or a security sandbox."""
 from dataclasses import dataclass, field
 import copy
+import logging
 import queue
 import secrets
 import threading
@@ -101,11 +102,15 @@ class Bridge:
             return True
 
     def cancel_call(self, call_id):
+        """Host cancellation also revokes a peer-detached handoff."""
         with self._lock:
             self._interrupted = True
             item = self._pending.pop(call_id, None)
             if item is None:
-                return False
+                item = self._detached
+                if item is None or item.call.id != call_id:
+                    return False
+                self._detached = None
             item.error = 'tool call cancelled'
             item.done.set()
             callback = item.on_cancel
@@ -132,29 +137,33 @@ class Bridge:
                 return False
             item.error = 'tool call cancelled'
             callback = item.on_cancel
-            # Vibe 3.2.7 reports the outer cap as generic caller cancellation. Only a
-            # dispatched request near the nested-call cap can retire its peer.
-            # Never apply this to host cancellation, close or broker expiry.
-            elapsed = time.monotonic() - item.registered
-            if (reason in ('caller cancelled', 'timed out after 60.0s', 'timed out after 60s')
-                    and item.retire_wait is not None and 58 <= elapsed <= 62
+            # This entry point handles a peer withdrawing its MCP request.
+            # Binding the owner at handoff, not peer text or elapsed time,
+            # determines whether the host operation can outlive the peer.
+            if (item.on_cancel is not None and item.retire_wait is not None
                     and not self._closed and not self._pending):
                 self._closed = True
                 self._detached = item
+                cancelled_at = time.monotonic()
                 retire = item.retire_wait
             else:
                 retire = None
                 item.done.set()
         if retire is not None:
             try:
-                item.recoverable = retire() is True
-                if item.recoverable:
-                    return True
+                safe = retire() is True
             except Exception:
-                # Unconfirmed teardown must still interrupt the owner.
-                item.recoverable = False
-            finally:
+                safe = False
+            with self._lock:
+                if self._detached is not item:
+                    return True  # host shutdown already won
+                item.recoverable = safe
                 item.done.set()
+            if safe:
+                logging.getLogger('vibe_bridge.acp_session').info(
+                    'ACP peer_wait=detached elapsed_ms=%d',
+                    round((cancelled_at - item.registered) * 1000))
+                return True
         if callback is not None:
             callback()
         return True
@@ -199,9 +208,14 @@ class Bridge:
             detached = self._detached
             if detached is None or detached.call.id != call_id:
                 raise BridgeError('unknown or expired call')
-            self._detached = None
-        if detached.done.wait(30) and detached.recoverable:
-            raise DetachedWait()
+        # Do not consume the handoff until peer retirement is confirmed.
+        # A concurrent host cancellation must still be able to revoke it.
+        ready = detached.done.wait(30)
+        with self._lock:
+            if self._detached is detached:
+                self._detached = None
+                if ready and detached.recoverable:
+                    raise DetachedWait()
         raise BridgeError('unconfirmed tool cancellation')
 
     def reject_replay(self, call_id):
@@ -215,6 +229,9 @@ class Bridge:
 
     def _close_locked(self):
         self._closed = True
+        if self._detached is not None:
+            self._detached.done.set()
+            self._detached = None
         for item in self._pending.values():
             item.error = 'bridge closed'
             item.done.set()
