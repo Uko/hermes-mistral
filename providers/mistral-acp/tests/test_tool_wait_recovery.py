@@ -220,14 +220,14 @@ class WaitRecovery(unittest.TestCase):
         import threading
         from unittest.mock import Mock
         from vibe_bridge.acp_session import ACPSession
-        for state in ('native', 'unknown', 'denial_echo', 'read_failed'):
+        for state in ('native', 'unknown', 'denial_echo', 'read_failed', 'preflight_refused'):
             with self.subTest(state=state):
                 session = SimpleNamespace(_lock=threading.Lock(), _closed=False, strict=True,
                     _unusable_sessions=set(), close=Mock(),
                     _turn_tools={'s': {'a': state, 'b': 'bridge'}})
                 safe = ACPSession.retire_tool_wait(session, 's')
                 from vibe_bridge.broker import FALLBACK_ONLY
-                self.assertIs(safe, FALLBACK_ONLY if state == 'denial_echo' else state == 'read_failed')
+                self.assertIs(safe, FALLBACK_ONLY if state == 'denial_echo' else state in ('read_failed', 'preflight_refused'))
                 self.assertEqual(session.close.called, bool(safe))
                 self.assertEqual('s' in session._unusable_sessions, bool(safe))
 

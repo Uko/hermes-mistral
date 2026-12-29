@@ -7,6 +7,7 @@ import os
 import signal
 from vibe_bridge.prompt_trace import PromptTrace, failure_site
 import queue
+from vibe_bridge.tool_identity import catalogue, tool_label
 import subprocess
 import threading
 import time
@@ -18,7 +19,7 @@ _level = os.environ.get('MISTRAL_ACP_LOG_LEVEL', '').strip().upper()
 if _level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
     _LOG.setLevel(_level)
 
-_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'not_started', 'read_failed', 'bare_failed', 'denial_echo')
+_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'preflight_refused', 'not_started', 'read_failed', 'bare_failed', 'denial_echo')
 _READS = {'skill_pending': ('skill', 'skill'), 'file_pending': ('read_file', 'file_read')}
 
 
@@ -67,6 +68,9 @@ class ACPSession:
         self._traces = {}
         self._native_names = frozenset(native_names)
         self._bridge_names = frozenset(tools)
+        self._known_tools = catalogue(self._native_names, self._bridge_names)
+        self._unregistered = {}
+        self._failed_tool = {}
         self._spawned = time.monotonic()
         self.timings = {}
         self._prompt_times = {}
@@ -185,6 +189,7 @@ class ACPSession:
                                 cid = None
                             before = calls.get(cid)
                             self._record_tool_update(calls, update)
+                            self._check_registration(sid, cid, update, calls)
                             self._describe_update(self._tool_details[sid], cid, before, calls[cid], update)
                             status = update.get('status')
                             if status not in ('completed', 'failed', 'pending', 'in_progress'):
@@ -263,6 +268,28 @@ class ACPSession:
                     examples.append(f'state={state} tool={tool} status={status} reason={reason}')
         return f'counts={counts} denials_seen={denials} ' + '; '.join(examples)
 
+    def failed_tool(self, sid):
+        with self._lock:
+            return self._failed_tool.get(sid)
+
+    def _check_registration(self, sid, cid, update, calls):
+        # An update can omit the opening name. Never echo arbitrary peer text,
+        # arguments or error payloads in a host error, logs or Discord.
+        meta = update.get('_meta')
+        name = meta.get('tool_name') if isinstance(meta, dict) else None
+        if not self._native_names:
+            return  # Without discovery, absence is not evidence of an unknown name.
+        names = self._unregistered[sid]
+        if isinstance(name, str) and name and name not in self._known_tools:
+            label = tool_label(name)
+            if cid is not None:
+                names.setdefault(cid, label)
+        else:
+            label = names.get(cid)
+        if label and update.get('status') == 'failed':
+            self._failed_tool.setdefault(sid, label)
+            calls[cid] = 'unknown'
+
     def _record_tool_update(self, calls, update):
         # Vibe 3.2.7's effect projection puts its routed name in _meta.
         cid = update.get('toolCallId')
@@ -297,7 +324,7 @@ class ACPSession:
                 and update.get('rawOutput') is None and update.get('rawInput') is None):
             calls[cid] = 'denial_echo'
             return
-        if state in ('not_started', 'read_failed', 'bare_failed', 'denial_echo') or (state in _READS and (
+        if state in ('preflight_refused', 'not_started', 'read_failed', 'bare_failed', 'denial_echo') or (state in _READS and (
                 name not in (None, _READS[state][0]) or meta.get('effect_kind') not in (None, _READS[state][1]))):
             calls[cid] = 'unknown'
             return
@@ -333,12 +360,12 @@ class ACPSession:
                 # Terminal read-only search failure, not an in-flight update.
                 calls[cid] = 'read_failed'
             elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
-                  and name == 'bash' and name in self._native_names
-                  and meta.get('effect_kind') == 'shell' and 'checkpoint_kind' not in meta
-                  and isinstance(error, dict) and 'code' not in output
-                  and code == 'capability_unavailable'):
-                # Stock harness rejected the missing binding before dispatch.
-                calls[cid] = 'not_started'
+                  and isinstance(name, str) and name in self._native_names
+                  and 'checkpoint_kind' not in meta and isinstance(error, dict)
+                  and name not in self._bridge_names
+                  and 'code' not in output and code in ('invalid_tool_call', 'capability_unavailable')):
+                # Stock harness refused the initial request, not an execution update.
+                calls[cid] = 'preflight_refused'
             elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
                   and meta.get('effect_kind') == 'tool' and 'checkpoint_kind' not in meta
                   and self._native_names and name in self._bridge_names
@@ -474,6 +501,8 @@ class ACPSession:
             self._turn_text[sid] = chunks
             self._prompt_times[sid] = {'start': time.monotonic()}
             self._turn_tools[sid] = {}
+            self._unregistered[sid] = {}
+            self._failed_tool.pop(sid, None)
             self._tool_details[sid] = {}
             self._traces[sid] = (PromptTrace(self._prompt_times[sid]['start'],
                                              self._native_names, self._bridge_names)
@@ -517,7 +546,7 @@ class ACPSession:
                     site = 'acp_session:prompt'
                 elif 'denial_echo' in states:
                     failure, site = 'denial_echo_recovered', 'acp_session:prompt'
-                elif 'bare_failed' in states or 'read_failed' in states:
+                elif 'bare_failed' in states or 'read_failed' in states or 'preflight_refused' in states:
                     # Expected routing and read-only misses are diagnostic in both modes.
                     failure, site = 'lookup_recovered', 'acp_session:prompt'
                 elif not self.strict and 'not_started' in states:
@@ -558,6 +587,7 @@ class ACPSession:
                                     ttft_ms=round((times['first']-start)*1000) if 'first' in times else None)
                 self._turn_text.pop(sid, None)
                 calls = self._turn_tools.pop(sid)
+                self._unregistered.pop(sid)
                 details = self._tool_details.pop(sid)
                 trace = self._traces.pop(sid)
                 self._turn_usage.pop(sid, None)

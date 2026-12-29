@@ -70,6 +70,14 @@ are `true` and `false` (default); invalid values fail session setup.
   `tool_call` with a nested error code and a generic `tool` effect. Its name must match an advertised bridge
   tool, not a native name or the enabled `hermes_` route. This does not
   permit an in-progress call, an ambiguous update, or replay of a command.
+- Both modes use the discovered native catalogue. A single initial failed
+  call with a nested `invalid_tool_call` or `capability_unavailable` refusal
+  for a catalogued native tool is recoverable before dispatch. The same
+  error after an in-progress event is not proof of non-execution.
+- A failed name outside both the Vibe catalogue and the advertised Hermes
+  tools (including their MCP aliases) stops the turn without retry or
+  fallback. The host message identifies the tool; unsafe identifiers are
+  redacted and raw arguments and error text are never included.
 - Both modes recognise ordinary denials and Vibe 3.2.7's `unknown_skill` and
   `invalid_arguments` pre-read skill failures. Neither enables native tools,
   accepts confirmed native execution, or treats a failed shell/write, missing

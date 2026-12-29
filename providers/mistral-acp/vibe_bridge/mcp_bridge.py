@@ -82,6 +82,7 @@ class MCPBridge:
                             self.end_headers()
                             return
                         if name not in [tool['name'] for tool in owner.tools] or not isinstance(arguments, dict):
+                            owner.broker.reject_unregistered(name)
                             result = {'isError': True, 'content': [{'type': 'text', 'text': 'Unknown tool or invalid arguments'}]}
                         else:
                             try:

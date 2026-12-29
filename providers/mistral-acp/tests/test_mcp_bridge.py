@@ -95,6 +95,23 @@ class MCPBridgeTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             self.broker.next_call(timeout=.01)
 
+    def test_unknown_mcp_name_stops_driver(self):
+        from types import SimpleNamespace
+        from vibe_bridge.completion_driver import CompletionDriver, DriverError
+        from vibe_bridge.provider_profile import classify_acp_error
+        session = self.initialize()
+        def prompt(*args, **kwargs):
+            self.request({'jsonrpc':'2.0', 'id':4, 'method':'tools/call',
+                          'params':{'name':'misspelled_clock'}}, 'test-secret', session)
+            return 'ignore this answer', 'end_turn'
+        driver = CompletionDriver(self.broker, SimpleNamespace(prompt=prompt), 's',
+                                  context_guard=lambda *args: True)
+        with self.assertRaises(DriverError) as error:
+            driver.create(model='m', messages=[{'role':'user','content':'hi'}])
+        verdict = classify_acp_error(error.exception)
+        self.assertIn('`misspelled_clock`', verdict['error_context']['display_message'])
+        self.assertFalse(verdict['retryable'] or verdict['should_fallback'])
+
     def test_structured_call_parked_until_resolved(self):
         session = self.initialize()
         result = []

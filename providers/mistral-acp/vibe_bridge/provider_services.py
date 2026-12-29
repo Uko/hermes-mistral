@@ -93,7 +93,7 @@ def turn_services(tools, *, credential_resolver, scratch, project, vibe, python,
         with os.fdopen(fd,'w',encoding='utf-8') as out:
             out.write(credential)
         del credential
-        broker=Bridge([tool['name'] for tool in tools])
+        broker=Bridge([tool['name'] for tool in tools], native_names=native_names, advertised=tool_names)
         stack.callback(broker.close)
         token=secrets.token_urlsafe(32)
         bridge=MCPBridge(broker,advertised,token=token,timeout=timeouts.tool_wait,tool_names=tool_names)

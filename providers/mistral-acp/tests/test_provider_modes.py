@@ -27,7 +27,7 @@ class Modes(unittest.TestCase):
         profile = register()
         with patch.dict(os.environ, MISTRAL_ACP_STRICT=str(strict).lower()), ACPSession(
                 [sys.executable, '-u', '-c', peer, json.dumps(events+[reply])],
-                native_names=['skill','bash','read_file','web_search'], tools=['terminal']) as session:
+                native_names=['skill','bash','read_file','web_search','edit','future_tool'], tools=['terminal','search']) as session:
             driver = CompletionDriver(broker, session, 's', context_guard=lambda *args: True)
             def run():
                 return driver.create(model='m', messages=[{'role':'user','content':'hi'}])
@@ -39,6 +39,35 @@ class Modes(unittest.TestCase):
                 verdict = classify_api_error(caught.exception, provider=profile.name, model='m')
                 self.assertEqual(verdict.should_fallback, expect == 'switch')
                 self.assertEqual(verdict.retryable, expect == 'retry')
+                return verdict
+
+    def test_unregistered_stop(self):
+        from agent.turn_failure_copy import nonretryable_copy
+        for strict in (True, False):
+            for name in ('orbit_probe', 'mcp_hermes.no_such_tool', 'external.tool-x'):
+                miss = failed(name, 'tool', 'invalid_tool_call')
+                for events in ([miss], [dict(miss, status='in_progress'),
+                        dict(sessionUpdate='tool_call_update', toolCallId='a', status='failed')]):
+                    with self.subTest(strict=strict, name=name, steps=len(events)):
+                        verdict = self.exercise(events, strict, 'block')
+                        text = nonretryable_copy(verdict, provider='mistral-acp', model='m', summary='')
+                        self.assertEqual(text, f'Tool `{name}` failed to run. It belongs to neither Vibe nor Hermes, so I’m stopping execution here.')
+            verdict = self.exercise([failed('bad` @everyone\nPRIVATE', 'tool')], strict, 'block')
+            self.assertNotIn('PRIVATE', str(verdict.error_context))
+            self.assertNotIn('@everyone', str(verdict.error_context))
+            self.exercise([failed('mcp_hermes.terminal','tool')], strict, 'answer')
+
+    def test_catalogue_preflight(self):
+        for strict in (True, False):
+            for name, effect in [('bash','shell'), ('future_tool','tool')]:
+                for code in ('invalid_tool_call', 'capability_unavailable'):
+                    self.exercise([failed(name, effect, code)], strict, 'answer')
+        miss = failed('future_tool', 'tool', 'invalid_tool_call')
+        self.exercise([dict(miss, status='completed')], True, 'block')
+        self.exercise([dict(miss, status='in_progress'),
+                       dict(miss, sessionUpdate='tool_call_update')], True, 'block')
+        self.exercise([dict(miss, rawOutput={'error':{'code':'invalid_tool_call'},
+                                            'code':'command_failed'})], True, 'block')
 
     def test_coded_search_miss_and_unbound_shell(self):
         for strict in (True, False):

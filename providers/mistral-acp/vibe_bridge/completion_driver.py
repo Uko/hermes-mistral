@@ -146,6 +146,19 @@ class CompletionDriver:
                 and now - self._model_started >= self._timeouts.model_idle:
             raise DriverError('Vibe model turn timed out')
 
+    def _stop_if_unregistered(self):
+        lookup = getattr(self.session, 'failed_tool', None)
+        name = lookup(self.sid) if lookup is not None else None
+        if not name:
+            name = getattr(self.broker, 'failed_tool', None)
+        if isinstance(name, str) and name:
+            self._done = True
+            self.broker.close()
+            error = DriverError('unregistered tool failed')
+            error.acp_failure = 'unregistered_tool'
+            error.acp_tool = name
+            raise error
+
     def create(self, *, model, messages, stream=False, **kwargs):
         if self._done:
             raise DriverError('session turn already completed')
@@ -163,6 +176,7 @@ class CompletionDriver:
             self._turn_started = self._model_started = time.monotonic()
             threading.Thread(target=self._run, args=(users[-1],), daemon=True).start()
         elif self._pending is not None:
+            self._stop_if_unregistered()
             self._raise_if_expired(include_model=False)
             matches = [m for m in messages if isinstance(m, dict) and m.get('role') == 'tool'
                        and m.get('tool_call_id') == self._pending_wire]
@@ -194,6 +208,7 @@ class CompletionDriver:
                     raise error from None
                 raise ResumeCompletedTool(self._turn_started + self._timeouts.turn) from None
             except BridgeError as exc:
+                self._stop_if_unregistered()
                 raise DriverError('tool call expired') from exc
             self._completed.append((self._pending_wire, self._pending_identity,
                                     hashlib.sha256(matches[0]['content'].encode()).digest()))
@@ -209,6 +224,7 @@ class CompletionDriver:
                 kind, value = self._finished.get_nowait()
             except queue.Empty:
                 kind = None
+            self._stop_if_unregistered()
             if kind is not None:
                 self._done = True
                 if kind != 'ok':
@@ -247,6 +263,7 @@ class CompletionDriver:
                 call = self.broker.next_call(timeout=min(.05, remaining))
             except BridgeError:
                 continue
+            self._stop_if_unregistered()
             if self._interrupt_owner is None:
                 self.broker.cancel_call(call.id)
                 raise DriverError('tool handoff requires a bound interrupt owner')

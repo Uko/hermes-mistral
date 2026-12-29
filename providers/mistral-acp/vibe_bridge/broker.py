@@ -42,8 +42,11 @@ class _Pending:
 
 
 class Bridge:
-    def __init__(self, allowed_tools):
+    def __init__(self, allowed_tools, *, native_names=(), advertised=()):
+        from vibe_bridge.tool_identity import catalogue
+        self._failed_tool = None
         self._allowed = frozenset(allowed_tools)
+        self._known_tools = catalogue(native_names, advertised or self._allowed) | self._allowed
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._pending = {}
@@ -97,6 +100,19 @@ class Bridge:
             with self._lock:
                 if key is not None and self._requests.get(key) == item.call.id:
                     del self._requests[key]
+
+    def reject_unregistered(self, name):
+        from vibe_bridge.tool_identity import tool_label
+        if isinstance(name, str) and name and name not in self._known_tools:
+            with self._lock:
+                if not self._closed:
+                    self._failed_tool = tool_label(name)
+                    self._close_locked()
+
+    @property
+    def failed_tool(self):
+        with self._lock:
+            return self._failed_tool
 
     def seal_if_idle(self):
         """Atomically block late calls before handing control to another provider."""

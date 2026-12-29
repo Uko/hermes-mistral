@@ -32,6 +32,10 @@ def classify_acp_error(error, **context):
         'replay_blocked': 'Mistral Vibe tried to repeat a completed call during recovery. The repeat was blocked.',
         'prompt_uncertain': 'Mistral Vibe could not confirm the outcome of this turn.',
     }
+    if failure == 'unregistered_tool':
+        name = error.acp_tool
+        messages[failure] = (f'Tool `{name}` failed to run. It belongs to neither Vibe nor Hermes, '
+                             'so I’m stopping execution here.')
     if failure not in messages:
         return None
     retry = failure not in ('cancelled', 'rejected') and getattr(error, 'acp_retry', False) is True

@@ -7,7 +7,7 @@ import time
 _serial = itertools.count(1)
 _CODES = ('unknown_skill', 'invalid_skill_content', 'skill_read_failed', 'sandbox_lost',
           'tool_denied', 'permission_denied', 'tool_not_found', 'tool_disabled',
-          'invalid_arguments', 'invalid_params', 'timeout', 'tool_error', 'capability_unavailable',
+          'invalid_arguments', 'invalid_params', 'timeout', 'tool_error', 'capability_unavailable', 'invalid_tool_call',
           'command_failed', 'tool_execution_error', 'cancelled', 'internal_error', 'unknown_tool')
 
 
@@ -86,7 +86,7 @@ class PromptTrace:
         for ordinal, (cid, events) in enumerate(self.calls.items(), 1):
             tool, _, reason, denied = details.get(cid, ('missing', None, 'no_update', False))
             state = calls.get(cid, 'unseen')
-            if state in ('bridge', 'discovery', 'checkpoint', 'denied', 'not_started', 'read_failed'):
+            if state in ('bridge', 'discovery', 'checkpoint', 'denied', 'preflight_refused', 'not_started', 'read_failed'):
                 reason = state
             record('ACP %s call=%d tool=%s final=%s reason=%s denied=%s %s',
                            key, ordinal, tool, state, reason, denied, ' | '.join(events))
