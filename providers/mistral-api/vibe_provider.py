@@ -275,6 +275,62 @@ def _is_server_managed_temperature_rejection(error):
             and 'temperature is controlled by reasoning_effort' in str(detail.get('message', '')))
 
 
+def _normalize_reply(reply):
+    """Hermes expects strings, including when it requests an iteration summary."""
+    for choice in getattr(reply, 'choices', ()):
+        message = getattr(choice, 'message', None) or getattr(choice, 'delta', None)
+        parts = getattr(message, 'content', None)
+        if not isinstance(parts, list):
+            continue
+        visible, reasoning = [], []
+        for part in parts:
+            if not isinstance(part, dict):
+                break
+            kind = part.get('type')
+            if kind == 'text' and isinstance(part.get('text'), str):
+                visible.append(part['text'])
+            elif kind == 'thinking':
+                thought = part.get('thinking', part.get('text'))
+                if isinstance(thought, str):
+                    reasoning.append(thought)
+                elif isinstance(thought, list) and all(
+                        isinstance(item, dict) and item.get('type') == 'text'
+                        and isinstance(item.get('text'), str) for item in thought):
+                    reasoning.extend(item['text'] for item in thought)
+                else:
+                    break
+            else:
+                break  # Leave non-textual or unfamiliar payloads intact.
+        else:
+            message.content = ''.join(visible)
+            if reasoning and not getattr(message, 'reasoning_content', None):
+                message.reasoning_content = ''.join(reasoning)
+    return reply
+
+
+class _NormalizedStream:
+    """Normalize one SDK chunk at a time without buffering or owning the connection."""
+    def __init__(self, stream):
+        self._stream = stream
+        self._iterator = iter(stream)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return _normalize_reply(next(self._iterator))
+
+    def __enter__(self):
+        self._stream.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self._stream.__exit__(*args)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 class _StreamCall:
     """Relay iterates on-loop; auxiliary callers await. Dispatch only once."""
     def __init__(self, create, kwargs):
@@ -408,14 +464,15 @@ class GuardedClient:
                     follow_redirects=False, trust_env=False, timeout=60))
             self._client_key_fingerprint = key_fingerprint
         try:
-            return self._client.chat.completions.create(**kwargs)
+            result = self._client.chat.completions.create(**kwargs)
         except Exception as error:
             if 'temperature' not in kwargs or not _is_server_managed_temperature_rejection(error):
                 raise
             retry = dict(kwargs)
             retry.pop('temperature')
             self._server_managed_temperature.add(temperature_scope)
-            return self._client.chat.completions.create(**retry)
+            result = self._client.chat.completions.create(**retry)
+        return _NormalizedStream(result) if kwargs.get('stream') else _normalize_reply(result)
 
     def close(self):
         if hasattr(self, '_client'):
