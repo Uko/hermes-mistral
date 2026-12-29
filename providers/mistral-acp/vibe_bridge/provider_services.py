@@ -31,7 +31,7 @@ def prepare_bridge_tools(tools, *, native_names):
         advertised.append(tool)
         names[exposed]=canonical
     from vibe_bridge.policy import checked_policy
-    checked_policy('3.2.7',bridge_tools=list(names),native_names=native_names)
+    checked_policy('3.2.9',bridge_tools=list(names),native_names=native_names)
     return advertised,names
 
 

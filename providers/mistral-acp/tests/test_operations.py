@@ -255,7 +255,7 @@ async def fake_child(*args, **kwargs):
         'import sys,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);sys.stdin.read();time.sleep(15)',
         stdin=kwargs['stdin'],stdout=kwargs['stdout'],stderr=kwargs['stderr'])
 relay = Mock(start=AsyncMock(),close=AsyncMock())
-with patch.object(runner.importlib.metadata,'version',return_value='3.2.7'), \
+with patch.object(runner.importlib.metadata,'version',return_value='3.2.9'), \
      patch.object(runner,'LocalRelay',return_value=relay), \
      patch.object(runner,'prepare_vibe_home'), patch.object(runner.Path,'mkdir'), \
      patch.object(runner.Path,'is_file',return_value=False), \

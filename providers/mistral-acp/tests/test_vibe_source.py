@@ -21,7 +21,7 @@ class VibeSourceTests(unittest.TestCase):
         from vibe.core.config.vibe_schema import VibeConfigSchema
         from vibe.core.config.harness_files import init_harness_files_manager
         init_harness_files_manager()
-        config = VibeConfigSchema.model_validate(checked_policy('3.2.7', bridge_tools=['clock']))
+        config = VibeConfigSchema.model_validate(checked_policy('3.2.9', bridge_tools=['clock']))
         self.assertEqual(config.enabled_tools, ['hermes_clock'])
         self.assertEqual(config.disabled_tools, [])
         self.assertFalse(config.enable_subagents)
@@ -32,7 +32,7 @@ class VibeSourceTests(unittest.TestCase):
         from vibe_bridge.policy import checked_policy
         from mistralai_vibe_local_harness.vibe._mcp_naming import build_route_snapshot
         from mistralai_vibe_local_harness.vibe._mcp_models import MCPRemoteToolDescriptor, MCPToolFilter, ResolvedMCPServerConfig
-        policy = checked_policy('3.2.7', bridge_tools=['clock'])
+        policy = checked_policy('3.2.9', bridge_tools=['clock'])
         permitted = MCPToolFilter(enabled_globs=tuple(policy['enabled_tools']), disabled_globs=tuple(policy['disabled_tools']))
         def descriptor(name):
             return MCPRemoteToolDescriptor(remote_name=name, input_schema={'type':'object'})
@@ -57,12 +57,17 @@ class VibeSourceTests(unittest.TestCase):
             code=('from vibe.core.config.harness_files import init_harness_files_manager; '
                   'init_harness_files_manager("user", "project"); '
                   'from vibe.core.prompts import load_system_prompt; '
-                  'assert load_system_prompt("hermes") == "Synthetic Hermes system identity."')
+                  'from pathlib import Path; '
+                  'import os; '
+                  'loaded = load_system_prompt("hermes"); '
+                  'assert loaded == (Path(os.environ["VIBE_HOME"])/"prompts/hermes.md").read_text().strip(); '
+                  'assert loaded.splitlines()[0] == "Synthetic Hermes system identity."; '
+                  'assert "tools.mcp_hermes.clock" in loaded')
             result=subprocess.run([sys.executable,'-c',code],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(result.returncode,0,result.stderr)
 
     def test_pinned_distribution(self):
-        self.assertEqual(importlib.metadata.version('mistral-vibe'), '3.2.7')
+        self.assertEqual(importlib.metadata.version('mistral-vibe'), '3.2.9')
 
     def test_empty_vibe_catalog_denies_all_mapped_builtin_modes(self):
         for gate in ToolGate:

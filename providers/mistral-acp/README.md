@@ -7,15 +7,21 @@
 This is the Linux/Docker implementation. It is not a generic drop-in for arbitrary Vibe releases.
 
 - Use a compatible Hermes environment (development baseline: Hermes 1.0.8-based runtime) with Python 3.11+ and `httpx`.
-- The launcher expects Docker, the image named in [launcher.py](vibe_bridge/launcher.py), a Vibe **3.2.7** virtual environment with `lib/python3.14/site-packages`, and a compatible standalone Python runtime with `bin/python3.14` (development baseline: 3.14.5). The two paths below are directories, not executable files. Make sure the runtime and image match your architecture.
+- The launcher expects Docker, the image named in [launcher.py](vibe_bridge/launcher.py), a Vibe **3.2.9** virtual environment with `lib/python3.14/site-packages`, and a compatible standalone Python runtime with `bin/python3.14` (development baseline: 3.14.5). The two paths below are directories, not executable files. Make sure the runtime and image match your architecture.
 - The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner. Before ACP resumes imported history, the bridge pins the packaged plugins in the isolated session using Vibe’s own plugin store. This prevents a fresh import from announcing a plugin change the user never made.
+
+Upgrade the connector and Vibe environment as a pair. Install `mistral-vibe==3.2.9` in a new environment rather than updating the previous one in place. To roll back, restore both the previous connector and its matching environment. The runner and native catalogue reject other versions before use.
+
+The generated Vibe configuration explicitly disables the experimental target runtime and minimal harness prompt. The packaged plugin lock used for history import must match the plugins the session loads. Do not toggle the minimal prompt in isolation.
+
+For large outputs, prefer paged or filtered Hermes tools. Above 8 MiB of serialized tool result, Vibe can give a nested program `tool_result_too_large` with an excerpt and a path inside its disposable sandbox. That path is **not** a Hermes workspace path. This does not mean the operation failed to execute; do not repeat side effects to obtain the full output.
 
 From `providers/mistral-acp/`, expose the package to the Python environment that runs Hermes. For a source checkout, add this directory to the Hermes process’s `PYTHONPATH` and copy `plugin/mistral-acp/` into `$HERMES_HOME/plugins/model-providers/` without overwriting an existing installation. This source path must remain available. The package also declares a Python entry point; do not register both discovery paths at once.
 
 Create `$HERMES_HOME/storage/hermes-vibe-bridge/settings.toml` (default Hermes home: `~/.hermes`):
 
 ```toml
-vibe = "/absolute/path/to/vibe-3.2.7"
+vibe = "/absolute/path/to/vibe-3.2.9"
 python = "/absolute/path/to/python-3.14.5"
 ```
 
@@ -80,7 +86,7 @@ are `true` and `false` (default); invalid values fail session setup.
   tools (including their MCP aliases) stops the turn without retry or
   fallback. The host message identifies the tool; unsafe identifiers are
   redacted and raw arguments and error text are never included.
-- Both modes recognise ordinary denials and Vibe 3.2.7's `unknown_skill` and
+- Both modes recognise ordinary denials and Vibe 3.2.9's `unknown_skill` and
   `invalid_arguments` pre-read skill failures. Neither enables native tools,
   accepts confirmed native execution, or treats a failed shell/write, missing
   identity or unresolved in-flight effect as safe. Strictness is independent
@@ -169,7 +175,7 @@ Run from this directory with the Hermes source on `PYTHONPATH` or installed in t
 python -B -m unittest discover -s tests -p 'test_mistral5_reasoning.py' -v
 ```
 
-Docker tests are opt-in with `VIBE_DOCKER_TESTS=1`, `VIBE_TEST_VENV` and `VIBE_TEST_PYTHON` pointing to the runtime directories above. The native catalog integration check uses `VIBE_TEST_ROOT` containing `runtime/vibe-3.2.7/` and `runtime/python-3.14.5/`. Review individual integration probes before running them. Offline tests do not establish live entitlement, billing, or compatibility with every Hermes release.
+Docker tests are opt-in with `VIBE_DOCKER_TESTS=1`, `VIBE_TEST_VENV` and `VIBE_TEST_PYTHON` pointing to the runtime directories above. The native catalog integration check uses `VIBE_TEST_ROOT` containing `runtime/vibe-3.2.9/` and `runtime/python-3.14.5/`. Review individual integration probes before running them. Offline tests do not establish live entitlement, billing, or compatibility with every Hermes release.
 
 For opt-in paid checks, use the repository [paired connector checks](../../checks/).
 Set `MISTRAL_ACP_STRICT=true` to test strict handling without fallback.

@@ -7,9 +7,9 @@ class NativeCatalogIntegration(unittest.TestCase):
         import shutil
         from vibe_bridge.native_catalog import discover_native_tools
         root=Path(os.environ.get('VIBE_TEST_ROOT',Path.home()/'.hermes/storage/hermes-vibe-bridge'))
-        if not shutil.which('docker') or not (root/'runtime/vibe-3.2.7').is_dir() or not (root/'runtime/python-3.14.5').is_dir():
+        if not shutil.which('docker') or not (root/'runtime/vibe-3.2.9').is_dir() or not (root/'runtime/python-3.14.5').is_dir():
             self.skipTest('installed Vibe runtime and Docker required')
-        names=discover_native_tools(project=str(Path(__file__).resolve().parent.parent), vibe=str(root/'runtime/vibe-3.2.7'), python=str(root/'runtime/python-3.14.5'))
+        names=discover_native_tools(project=str(Path(__file__).resolve().parent.parent), vibe=str(root/'runtime/vibe-3.2.9'), python=str(root/'runtime/python-3.14.5'))
         self.assertIn('read_file',names)
         self.assertIn('bash',names)
         self.assertTrue(names)

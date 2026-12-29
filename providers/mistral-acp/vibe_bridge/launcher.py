@@ -7,7 +7,7 @@ IMAGE = 'nikolaik/python-nodejs:python3.11-nodejs20'
 
 
 def config_toml(tools, *, system_prompt=False, native_names=()):
-    policy = checked_policy('3.2.7', bridge_tools=tools, native_names=native_names)
+    policy = checked_policy('3.2.9', bridge_tools=tools, native_names=native_names)
     # A top-level system_prompt_id selects an SDK variant, not a custom file.
     # The custom file is resolved only through an explicitly selected agent profile.
     def toml(value):

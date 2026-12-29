@@ -291,7 +291,7 @@ class ACPSession:
             calls[cid] = 'unknown'
 
     def _record_tool_update(self, calls, update):
-        # Vibe 3.2.7's effect projection puts its routed name in _meta.
+        # Vibe 3.2.9's effect projection puts its routed name in _meta.
         cid = update.get('toolCallId')
         if not isinstance(cid, str) or not cid:
             calls[None] = 'unknown'
@@ -347,7 +347,7 @@ class ACPSession:
             output = update.get('rawOutput')
             error = output.get('error') if isinstance(output, dict) else None
             code = error.get('code') if isinstance(error, dict) else (output.get('code') if isinstance(output, dict) else None)
-            # Stock 3.2.7 SkillReadHandler exits before read_materialized_skill.
+            # Stock 3.2.9 SkillReadHandler exits before read_materialized_skill.
             if (state == 'skill_pending' and code in ('unknown_skill', 'invalid_arguments')
                     and ('error' not in output or (isinstance(error, dict) and 'code' not in output))):
                 calls[cid] = 'not_started'
@@ -453,7 +453,7 @@ class ACPSession:
         if not isinstance(options, list) or not all(isinstance(o, dict) for o in options):
             raise ACPError('invalid session options')
         confirmed = [o.get('currentValue') for o in options if o.get('id') == config_id]
-        # Stock Vibe 3.2.7 returns the canonical ID for this exact alias.
+        # Stock Vibe 3.2.9 returns the canonical ID for this exact alias.
         nano_alias = (config_id == 'model' and value == 'mistral-5-nano'
                       and confirmed == ['mistral-5-0-nano'])
         if confirmed != [value] and not nano_alias:
