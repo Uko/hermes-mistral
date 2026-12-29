@@ -18,6 +18,37 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(result, ['noon'])
         bridge.close()
 
+    def test_replay_boundary_is_registration_not_dequeue(self):
+        from concurrent.futures import ThreadPoolExecutor
+        bridge = Bridge({'clock'})
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(bridge.call, 'clock', {}, timeout=3)
+            call = bridge.next_call(timeout=1)
+            self.assertTrue(bridge.on_cancel(call.id, lambda: None))
+            queued = pool.submit(bridge.call, 'clock', {}, timeout=3)
+            duplicate = bridge.next_call(timeout=1)
+            self.assertFalse(bridge.reject_replay(duplicate.id))
+            bridge.resolve(call.id, 'noon')
+            self.assertEqual(first.result(), 'noon')
+            self.assertTrue(duplicate.before_first_result)
+            self.assertTrue(bridge.reject_replay(duplicate.id))
+            with self.assertRaises(BridgeError):
+                queued.result()
+            with self.assertRaisesRegex(BridgeError, 'closed'):
+                bridge.call('clock', {}, timeout=1)
+
+    def test_interrupted_broker_cannot_authorize_replay_fallback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        bridge = Bridge({'clock'})
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(bridge.call, 'clock', {}, timeout=3)
+            call = bridge.next_call(timeout=1)
+            bridge.cancel('session', 7)
+            self.assertFalse(bridge.reject_replay(call.id))
+            bridge.close()
+            with self.assertRaises(BridgeError):
+                pending.result()
+
     def test_unknown_tool_and_result_fail_closed(self):
         bridge = Bridge({'clock'})
         with self.assertRaises(BridgeError):

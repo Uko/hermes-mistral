@@ -127,9 +127,39 @@ class InterruptedContextTests(unittest.TestCase):
             context_guard=lambda *args: True, recovery_prompt=context.recovery_prompt,
             recovered_tool_calls=context.recovered_tool_calls,
         )
-        with self.assertRaisesRegex(DriverError, 'twice'):
+        with self.assertRaisesRegex(DriverError, 'twice') as blocked:
             driver.create(model='m', messages=ROWS)
         self.assertEqual(broker._pending, {})
+        from vibe_bridge.provider_profile import classify_acp_error
+        verdict = classify_acp_error(blocked.exception)
+        self.assertTrue(verdict['should_fallback'])
+        self.assertFalse(verdict['retryable'])
+        self.assertTrue(broker._closed)
+
+    def test_repeat_after_new_work_is_not_replay(self):
+        from vibe_bridge.completion_driver import CompletionDriver
+        context = prepare_context(ROWS)
+        broker = Bridge(['clock', 'edit'])
+        self.addCleanup(broker.close)
+
+        class Session:
+            def prompt(self, sid, text, *, timeout):
+                broker.call('edit', {}, timeout=timeout)
+                broker.call('clock', {'zone': 'UTC'}, timeout=timeout)
+                return 'done', 'end_turn'
+
+        driver = CompletionDriver(
+            broker, Session(), 'sid', timeout=3, interrupt_owner=lambda: None,
+            context_guard=lambda *args: True, recovery_prompt=context.recovery_prompt,
+            recovered_tool_calls=context.recovered_tool_calls)
+        messages = list(ROWS)
+        for name in ('edit', 'clock'):
+            call, = driver.create(model='m', messages=messages).choices[0].message.tool_calls
+            self.assertEqual(call.function.name, name)
+            messages.extend([dict(role='assistant', tool_calls=[dict(
+                id=call.id, type='function', function=vars(call.function))]),
+                dict(role='tool', tool_call_id=call.id, content='ok')])
+        self.assertEqual(driver.create(model='m', messages=messages).choices[0].message.content, 'done')
 
     def test_real_acp_receives_history_and_recovery_prompt(self):
         from vibe_bridge.context_session import open_context_session

@@ -33,9 +33,11 @@ def prepare_vibe_home(home, tools, *, system_prompt_file=None, native_names=()):
                 text += 'For command-line work use tools.mcp_hermes.terminal.\n'
             text += ('Find the tool schema with search_tool_functions, then invoke the exact Hermes tool inside '
                      'run_typescript as an async function main() and await its result. '
-                     'If a Vibe native call is denied, continue by finding and using the corresponding available Hermes tool; '
-                     'do not claim a denied call succeeded or retry denied Vibe native tools. '
-                     'Never bypass a Hermes denial.\n')
+                     'If a Vibe native call is denied, recover silently using the corresponding available Hermes tool. '
+                     'Do not retry the denied native call or claim it succeeded. Never bypass a Hermes denial. '
+                     'Keep routine native denials and tool switches out of progress updates and final answers '
+                     'unless the user explicitly asks about routing. Report the task result, not the internal detour. '
+                     'If recovery is not safe or possible, explain the actual blocker, required approval, or uncertain effects.\n')
         prompts = home / 'prompts'
         prompts.mkdir(mode=0o700, exist_ok=True)
         (prompts / 'hermes.md').write_text(text, encoding='utf-8')
@@ -99,6 +101,18 @@ async def run():
                 pass
             finally:
                 child.stdin.close()
+            # Host EOF (including a dead bridge) must also release a wedged
+            # client inside Docker; killing the host CLI alone cannot do that.
+            try:
+                await asyncio.wait_for(child.wait(), 6)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    child.terminate()
+                try:
+                    await asyncio.wait_for(child.wait(), 1)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        child.kill()
         async def from_child():
             while data := await child.stdout.read(65536):
                 os.write(sys.stdout.fileno(), data)

@@ -63,6 +63,29 @@ class MCPBridgeTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(result[0][2]['result']['isError'])
 
+    def test_peer_cancellation_after_dispatch_releases_only_peer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import Mock
+        from vibe_bridge.broker import DetachedWait
+
+        session = self.initialize()
+        request = {'jsonrpc':'2.0', 'id':25, 'method':'tools/call',
+                   'params':{'name':'read', 'arguments':{}}}
+        stop = Mock()
+        retire = Mock(return_value=True)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.request, request, 'test-secret', session)
+            call = self.broker.next_call(timeout=1)
+            self.assertTrue(self.broker.on_cancel(call.id, stop, retire_wait=retire))
+            status, _, _ = self.request({'jsonrpc':'2.0', 'method':'notifications/cancelled',
+                                         'params':{'requestId':25}}, 'test-secret', session)
+            self.assertEqual(status, 202)
+            self.assertTrue(pending.result(timeout=3)[2]['result']['isError'])
+            retire.assert_called_once_with()
+            stop.assert_not_called()
+            with self.assertRaises(DetachedWait):
+                self.broker.resolve(call.id, 'completed')
+
     def test_unknown_tool_rejected_without_broker_call(self):
         from vibe_bridge.broker import BridgeError
         session = self.initialize()
@@ -71,6 +94,23 @@ class MCPBridgeTests(unittest.TestCase):
         self.assertTrue(body.get('error') or body['result'].get('isError'))
         with self.assertRaises(BridgeError):
             self.broker.next_call(timeout=.01)
+
+    def test_unknown_mcp_name_stops_driver(self):
+        from types import SimpleNamespace
+        from vibe_bridge.completion_driver import CompletionDriver, DriverError
+        from vibe_bridge.provider_profile import classify_acp_error
+        session = self.initialize()
+        def prompt(*args, **kwargs):
+            self.request({'jsonrpc':'2.0', 'id':4, 'method':'tools/call',
+                          'params':{'name':'misspelled_clock'}}, 'test-secret', session)
+            return 'ignore this answer', 'end_turn'
+        driver = CompletionDriver(self.broker, SimpleNamespace(prompt=prompt), 's',
+                                  context_guard=lambda *args: True)
+        with self.assertRaises(DriverError) as error:
+            driver.create(model='m', messages=[{'role':'user','content':'hi'}])
+        verdict = classify_acp_error(error.exception)
+        self.assertIn('`misspelled_clock`', verdict['error_context']['display_message'])
+        self.assertFalse(verdict['retryable'] or verdict['should_fallback'])
 
     def test_structured_call_parked_until_resolved(self):
         session = self.initialize()

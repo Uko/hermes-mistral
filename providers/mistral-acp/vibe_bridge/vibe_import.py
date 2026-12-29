@@ -91,6 +91,35 @@ def export_history(rows, *, source_root):
     return exported
 
 
+async def _pin_import_plugins(host, sid, root, storage):
+    """Match the isolated ACP home: packaged plugins only, no host discovery."""
+    from vibe.app_server._plugins import (
+        UnifiedPluginProvider, installed_plugin_scopes, requested_plugin_definitions,
+        resolve_session_plugins,
+    )
+    from vibe.core.config.harness_files import HarnessFilesManager
+
+    files = HarnessFilesManager(sources=(), cwd=root)
+    plugins = await resolve_session_plugins(files)
+    requested = requested_plugin_definitions(plugins)
+    provider = UnifiedPluginProvider(
+        storage_root=storage, workdir=root, harness_files=files,
+        installed_roots={p.name: p.root for p in plugins.materialized.resolution.plugins},
+        installed_scopes=installed_plugin_scopes(plugins),
+    )
+    host.configure_plugins(provider, requested)
+    # ExternalCommittedHistory has no plugin field. Bind the real packages on
+    # the idle import before ACP can mistake them for a user-initiated switch.
+    session = await host.resume(sid, history_limit=1)
+    expected = {(p.name, p.content_digest) for p in requested}
+    lock = await session.read_plugin_lock()
+    if {(p.name, p.content_digest) for p in lock.plugins} != expected:
+        await host.rewrite_session_plugins(sid, requested)
+        lock = await session.read_plugin_lock()
+        if {(p.name, p.content_digest) for p in lock.plugins} != expected:
+            raise HistoryError('imported plugin lock mismatch')
+
+
 async def import_history(rows, *, source_session_id, cwd, save_dir):
     from pathlib import Path
     from vibe._experimental_harness import create_experimental_harness_host
@@ -104,7 +133,9 @@ async def import_history(rows, *, source_session_id, cwd, save_dir):
     host=create_experimental_harness_host()
     host.configure_storage(save_dir)
     try:
-        return await host.import_committed_history(ExternalCommittedHistory(
+        sid = await host.import_committed_history(ExternalCommittedHistory(
             harness='hermes', session_id=source_session_id, cwd=str(root), history=history))
+        await _pin_import_plugins(host, sid, root, Path(save_dir))
+        return sid
     finally:
         await host.shutdown()

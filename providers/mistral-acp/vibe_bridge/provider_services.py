@@ -36,6 +36,46 @@ def prepare_bridge_tools(tools, *, native_names):
 
 
 @contextmanager
+def turn_directory(scratch):
+    """Sweep only private, marked directories whose owner lock has gone away."""
+    import fcntl
+    import hashlib
+    import stat
+    from hermes_constants import get_hermes_home
+    profile = hashlib.sha256(os.fsencode(get_hermes_home())).hexdigest()
+    marker = '.hermes-acp-' + profile
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for old in Path(scratch).glob('v-????????'):
+        try:
+            fd = os.open(old, flags)
+            try:
+                info = os.fstat(fd)
+                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    continue
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                stamp = os.stat(marker, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(stamp.st_mode) and os.path.samestat(info, old.lstat()):
+                    shutil.rmtree(old)
+            finally:
+                os.close(fd)
+        except OSError:
+            # Locked, absent, inaccessible or unmarked: never guess ownership.
+            continue
+    with tempfile.TemporaryDirectory(prefix='v-', dir=scratch) as name:
+        root = Path(name)
+        fd = os.open(root, flags)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            (root / marker).touch(mode=0o600, exist_ok=False)
+            try:
+                yield root
+            finally:
+                (root / marker).unlink(missing_ok=True)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
 def turn_services(tools, *, credential_resolver, scratch, project, vibe, python, timeouts=None):
     """Provision private routes and credential for one explicitly owned turn."""
     from vibe_bridge.timeout_policy import TurnTimeouts
@@ -44,7 +84,7 @@ def turn_services(tools, *, credential_resolver, scratch, project, vibe, python,
         from vibe_bridge.native_catalog import discover_native_tools
         native_names=discover_native_tools(project=project,vibe=vibe,python=python)
         advertised,tool_names=prepare_bridge_tools(tools,native_names=native_names)
-        root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='v-',dir=scratch)))
+        root=stack.enter_context(turn_directory(scratch))
         credential=credential_resolver()
         if not isinstance(credential,str) or not credential or '\n' in credential or '\r' in credential:
             raise ValueError('Vibe credential unavailable')
@@ -53,7 +93,7 @@ def turn_services(tools, *, credential_resolver, scratch, project, vibe, python,
         with os.fdopen(fd,'w',encoding='utf-8') as out:
             out.write(credential)
         del credential
-        broker=Bridge([tool['name'] for tool in tools])
+        broker=Bridge([tool['name'] for tool in tools], native_names=native_names, advertised=tool_names)
         stack.callback(broker.close)
         token=secrets.token_urlsafe(32)
         bridge=MCPBridge(broker,advertised,token=token,timeout=timeouts.tool_wait,tool_names=tool_names)
@@ -66,7 +106,7 @@ def turn_services(tools, *, credential_resolver, scratch, project, vibe, python,
         code=root/'code'
         shutil.copytree(source,code/'vibe_bridge',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
         factory=container_session_factory(project=str(code),vibe=vibe,python=python,sockets=str(directory),
-                credential=str(path),tools=[tool['name'] for tool in advertised],native_names=native_names,mcp_servers=servers,timeouts=timeouts)
+                credential=str(path),tools=[tool['name'] for tool in advertised],native_names=native_names,mcp_servers=servers,timeouts=timeouts,scratch=root)
         @contextmanager
         def session_factory(messages,model):
             with factory(messages,model) as bound:

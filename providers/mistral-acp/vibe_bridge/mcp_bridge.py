@@ -69,7 +69,7 @@ class MCPBridge:
                     if method == 'notifications/cancelled' and 'id' not in request:
                         params = request.get('params')
                         if isinstance(params, dict) and 'requestId' in params:
-                            owner.broker.cancel(session, params['requestId'])
+                            owner.broker.cancel(session, params['requestId'], reason=params.get('reason'))
                         result = {}
                     elif method == 'tools/list':
                         result = {'tools': owner.tools}
@@ -82,6 +82,7 @@ class MCPBridge:
                             self.end_headers()
                             return
                         if name not in [tool['name'] for tool in owner.tools] or not isinstance(arguments, dict):
+                            owner.broker.reject_unregistered(name)
                             result = {'isError': True, 'content': [{'type': 'text', 'text': 'Unknown tool or invalid arguments'}]}
                         else:
                             try:

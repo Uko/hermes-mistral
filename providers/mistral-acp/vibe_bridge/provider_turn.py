@@ -3,6 +3,9 @@ from contextlib import ExitStack
 import copy
 import inspect
 import threading
+import logging
+import time
+from vibe_bridge.completion_driver import DriverError, ResumeCompletedTool
 from types import SimpleNamespace
 from vibe_bridge.lazy_driver import LazyContextDriver
 from vibe_bridge.policy import checked_policy, UnsupportedVibe
@@ -61,6 +64,19 @@ class ProviderTurn:
         self._tools=None
         self._create_lock=threading.Lock()
         self._closed=False
+        self._deadline=None
+        self._host_stop = threading.Event()
+
+    def mark_cancelled(self):
+        # Publish before teardown, which may block waiting for the ACP process.
+        self._host_stop.set()
+
+    def _check_owner(self):
+        if (self._host_stop.is_set() or self._closed
+                or getattr(self.agent, '_interrupt_requested', False) is True):
+            self.mark_cancelled()
+            raise DriverError('turn cancelled')
+
     def create(self, **kwargs):
         if not self._create_lock.acquire(blocking=False):
             raise RuntimeError('concurrent completion on one turn')
@@ -70,20 +86,56 @@ class ProviderTurn:
             tools=normalize_tools(kwargs.get('tools'))
             if self._driver is not None and tools != self._tools:
                 raise ValueError('tools changed during the active Vibe turn')
-            if self._driver is None:
-                if supports_keyword(self.services_factory, 'timeouts'):
-                    services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
+            while True:
+                self._check_owner()
+                if self._driver is None:
+                    if supports_keyword(self.services_factory, 'timeouts'):
+                        services=self._stack.enter_context(self.services_factory(tools, timeouts=self._timeouts))
+                    else:
+                        services=self._stack.enter_context(self.services_factory(tools))
+                    if self._closed:
+                        self._stack.close()
+                        raise DriverError('turn cancelled')
+                    self._tools=tools
+                    self._driver=LazyContextDriver(services.broker,services.session_factory,
+                        interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
+                    if self._deadline is not None:
+                        self._driver.turn_deadline = self._deadline
+                try:
+                    result = self._driver.create(**kwargs)
+                    self._check_owner()
+                    return result
+                except ResumeCompletedTool as resume:
+                    self._check_owner()
+                    if self._deadline is None:
+                        self._deadline = resume.deadline
+                    self._driver.shutdown()
+                    self._stack.close()
+                    self._driver = None
+                    if time.monotonic() >= self._deadline:
+                        raise DriverError('Vibe turn timed out')
+                    logging.getLogger('vibe_bridge.acp_session').warning(
+                        'ACP recovery action=reimport_result reason=peer_withdrew_wait')
+        except Exception as exc:
+            from vibe_bridge.acp_session import ACPTransportError
+            # Once a prompt worker exists, even a lost first byte is ambiguous.
+            # A parked tool resume belongs to that same prompt.
+            if self._closed or self._host_stop.is_set():
+                exc.acp_failure = 'cancelled'
+            elif not hasattr(exc, 'acp_failure'):
+                if self._driver is not None and self._driver.prompt_started:
+                    exc.acp_failure = 'prompt_uncertain'
+                elif isinstance(exc, ACPTransportError):
+                    exc.acp_failure = 'setup_transport'
                 else:
-                    services=self._stack.enter_context(self.services_factory(tools))
-                self._tools=tools
-                self._driver=LazyContextDriver(services.broker,services.session_factory,
-                    interrupt_owner=lambda:self.agent.interrupt(hard_cancel=True),timeouts=self._timeouts)
-            return self._driver.create(**kwargs)
+                    exc.acp_failure = 'setup'
+            raise
         finally:
             self._create_lock.release()
     def close(self):
         """Hermes per-request cleanup must not close the turn's parked tool."""
     def shutdown(self):
+        self.mark_cancelled()
         if not self._closed:
             self._closed=True
             try:

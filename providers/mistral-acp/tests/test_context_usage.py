@@ -14,6 +14,8 @@ for line in sys.stdin:
   usage(90,100,10); result={}
  else:
   usage(200,200,30);usage(260,400,50)
+  message={'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'hi'}}
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,'update':message}}),flush=True)
   result={'stopReason':'end_turn','usage':{'inputTokens':300,'outputTokens':40,'totalTokens':340}}
  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 '''

@@ -1,6 +1,7 @@
 """Lazily bind the exact first Hermes completion to one Vibe session."""
 from contextlib import ExitStack
 import threading
+import time
 from types import SimpleNamespace
 from vibe_bridge.completion_driver import CompletionDriver, DriverError
 from vibe_bridge.timeout_policy import TurnTimeouts
@@ -25,6 +26,7 @@ class LazyContextDriver:
         self._model=None
         self._create_lock=threading.Lock()
         self._closed=False
+        self.turn_deadline=None
         self.chat=SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, *, model, messages, stream=False, **kwargs):
@@ -40,12 +42,23 @@ class LazyContextDriver:
                 # The factory has selected the model. Configure only this session,
                 # once, before the first prompt and never on parked tool resumes.
                 effort = kwargs.get('reasoning_effort')
-                if model in MISTRAL5_MODELS and effort in MISTRAL5_LEVELS:
-                    bound.session.select_option(bound.sid, 'thinking', effort)
+                if effort not in (None, 'none'):
+                    fallback = MISTRAL5_LEVELS if model in MISTRAL5_MODELS else ()
+                    bound.session.select_thinking(bound.sid, effort, fallback=fallback)
                 self._model=model
                 from agent.model_metadata import estimate_request_tokens_rough
                 initial_estimate = estimate_request_tokens_rough(messages, tools=kwargs.get('tools'))
-                self._driver=CompletionDriver(self._broker,bound.session,bound.sid,timeouts=self._timeouts,
+                policy = self._timeouts
+                if self.turn_deadline is not None:
+                    remaining = self.turn_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise DriverError('Vibe turn timed out')
+                    policy = TurnTimeouts(min(remaining, policy.model_idle),
+                                          min(remaining, policy.tool_wait), remaining)
+                if self._closed:
+                    self._stack.close()
+                    raise DriverError('turn cancelled')
+                self._driver=CompletionDriver(self._broker,bound.session,bound.sid,timeouts=policy,
                     interrupt_owner=self._interrupt_owner,context_guard=bound.guard,
                     initial_prompt_tokens=initial_estimate,
                     recovery_prompt=getattr(bound, 'recovery_prompt', None),
@@ -53,6 +66,10 @@ class LazyContextDriver:
             return self._driver.create(model=model,messages=messages,stream=stream,**kwargs)
         finally:
             self._create_lock.release()
+
+    @property
+    def prompt_started(self):
+        return self._driver is not None and self._driver._started
 
     def close(self):
         """A per-request Hermes client close must not kill the parked turn."""

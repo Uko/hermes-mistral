@@ -33,5 +33,14 @@ class RoutingGuidanceTests(unittest.TestCase):
         self.assertNotIn('tools.mcp_hermes.terminal',text)
         self.assertNotIn('tools.mcp_hermes.patch',text)
 
+    def test_native_recovery_is_internal_not_user_progress(self):
+        for tools in (['terminal'], ['hermes_read_file']):
+            with self.subTest(tools=tools):
+                text=self.prompt(tools)
+                self.assertIn('recover silently',text)
+                self.assertIn('progress updates and final answers',text)
+                self.assertIn('actual blocker, required approval, or uncertain effects',text)
+                self.assertIn('Never bypass a Hermes denial',text)
+
     def test_absent_tools_do_not_gain_implicit_route(self):
         self.assertEqual(self.prompt([]),'Original system identity')
