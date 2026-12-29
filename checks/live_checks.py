@@ -9,8 +9,8 @@ import sys
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1] / "providers"
-ACP_MODEL = "mistral-5-0-nano"
-API_MODEL = "mistral-5-nano"
+ACP_MODEL = "mistral-5-0-flash"
+API_MODEL = "mistral-5-flash"
 CASES = ("history", "recovery", "chain")
 TOOL = {
     "type": "function",
@@ -69,6 +69,18 @@ class Mismatch(Exception):
     pass
 
 
+def visible_text(text):
+    if isinstance(text, list):
+        text = "".join(
+            part["text"]
+            for part in text
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        )
+    return text or ""
+
+
 def exercise(client, model, case, answer, keys):
     rows = [
         dict(
@@ -91,7 +103,7 @@ def exercise(client, model, case, answer, keys):
                 for item in frame.choices:
                     if getattr(item.delta, "tool_calls", None):
                         raise Mismatch("unexpected_tool")
-                    parts.append(item.delta.content or "")
+                    parts.append(visible_text(item.delta.content))
                     stop = item.finish_reason or stop
         finally:
             if hasattr(stream, "close"):
@@ -121,7 +133,7 @@ def exercise(client, model, case, answer, keys):
             if (
                 choice.finish_reason != "stop"
                 or msg.tool_calls
-                or (msg.content or "").strip() != answer
+                or visible_text(msg.content).strip() != answer
             ):
                 raise Mismatch("final_answer")
             return step
