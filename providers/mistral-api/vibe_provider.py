@@ -11,7 +11,6 @@ UA = 'hermes-mistral-vibe/1.0'
 CONSOLE = 'https://console.mistral.ai'
 _CATALOG_TTL = 3600
 _catalog_cache = {}
-_context_catalog_cache = {}
 
 # Live-verified on all 40 chat-model IDs on 2026-12-21. These exact IDs
 # reject non-default explicit temperatures because reasoning_effort manages them;
@@ -37,10 +36,7 @@ _GLM_XHIGH_TO_MAX = {'xhigh': 'max'}  # vendor top-tier mapping, mirrors GLM53_O
 # accept exactly low/medium/high (server default is high); none/minimal/xhigh/
 # max 400 with the supported set listed in the body, so 'none' cannot disable
 # thinking there. mistral-large-latest, mistral-large-2512, codestral, ministral
-# and voxtral reject the field entirely ("not enabled"). The none/high-only
-# families (mistral-medium*, magistral-*, mistral-small*, mistral-vibe-cli-*)
-# stay fail-closed by design: the never-escalate clamp cannot express 'medium'
-# on a none/high wire without escalating to 'high' (see MAINTENANCE.md).
+# and voxtral reject the field entirely ("not enabled").
 _VIBE_LARGE4_EFFORTS = ('low', 'medium', 'high')
 _VIBE_LARGE4_TOKENS = ('mistral-large-4',)  # also matches mistral-large-4-0
 # Live-verified on the relay 2026-12-23: mistral-5-flash, mistral-5-0-flash,
@@ -50,6 +46,14 @@ _VIBE_LARGE4_TOKENS = ('mistral-large-4',)  # also matches mistral-large-4-0
 _VIBE_MISTRAL5_EFFORTS = ('low', 'high', 'max')
 _VIBE_MISTRAL5_TOKENS = ('mistral-5-flash', 'mistral-5-0-flash',
                          'mistral-5-nano', 'mistral-5-0-nano')
+
+
+# Additional relay vocabularies reported by nebneo/hermes-mistral-vibe #6.
+_HIGH_ONLY_IDS = (MODEL, 'mistral-medium-3', 'mistral-medium-3-5', 'mistral-medium-latest',
+                  'mistral-medium-2604', 'mistral-small-latest', 'mistral-small-2603',
+                  'magistral-medium-latest', 'magistral-small-latest')
+_DEEPSEEK_IDS = ('deepseek-v4', 'deepseek-ai/deepseek-v4', 'deepseek-v4.1-flash',
+                 'deepseek-v4-1-flash-1017')
 
 
 def _relay_effort_set(model):
@@ -73,6 +77,11 @@ def _relay_effort_set(model):
         return _VIBE_LARGE4_EFFORTS
     if any(token in name for token in _VIBE_MISTRAL5_TOKENS):
         return _VIBE_MISTRAL5_EFFORTS
+    if name in _HIGH_ONLY_IDS or name.startswith(('mistral-medium-3-', 'mistral-medium-3.',
+                                                   'mistral-vibe-cli-')):
+        return ('high',)
+    if name in _DEEPSEEK_IDS or name.removeprefix('deepseek-ai/').startswith(('deepseek-v4-', 'deepseek-v4.')):
+        return ('low', 'high', 'max')
     return None
 
 
@@ -86,23 +95,68 @@ def _catalog_scope(key):
     return (SLUG, str(get_hermes_home().resolve()), _key_fingerprint(key))
 
 
-def _cached_catalog(key):
+def _catalog(key):
+    """One snapshot for discovery and context, scoped to profile and credential."""
+    import httpx
     import time
-    row = _catalog_cache.get(_catalog_scope(key))
-    if row and time.monotonic() - row[0] < _CATALOG_TTL:
-        return list(row[1])
-    return None
+    scope = _catalog_scope(key)
+    cached = _catalog_cache.get(scope)
+    if cached and time.monotonic() - cached[0] < _CATALOG_TTL:
+        return cached[1]
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(), follow_redirects=False,
+                trust_env=False, timeout=8, headers={'Authorization':'Bearer ' + key,
+                'Accept':'application/json', 'User-Agent':UA}) as http:
+            response = http.get(BASE + '/models')
+            response.raise_for_status()
+            data = response.json()
+        items = data.get('data') if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None
 
-
-def _store_catalog(key, models):
-    import time
-    _catalog_cache[_catalog_scope(key)] = (time.monotonic(), tuple(models))
+    models, windows, aliases, ids = [], {}, {}, set()
+    complete = True
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        model = item.get('id')
+        if not isinstance(model, str) or not model or model.strip() != model:
+            return None
+        ids.add(model)
+        caps = item.get('capabilities')
+        if caps is None:
+            # Legacy context-only rows cannot authorize any model for inference.
+            complete = False
+        elif not isinstance(caps, dict) or not isinstance(caps.get('completion_chat'), bool):
+            return None
+        elif not caps['completion_chat']:
+            continue
+        elif model not in models:
+            models.append(model)
+        size = item.get('max_context_length')
+        if type(size) is int and size > 0:
+            windows[model] = size
+        names = item.get('aliases')
+        for alias in names if isinstance(names, list) else ():
+            if isinstance(alias, str) and alias and alias.strip() == alias:
+                aliases.setdefault(alias, set()).add(model)
+    for alias, owners in aliases.items():
+        if alias not in ids and len(owners) == 1:
+            owner = next(iter(owners))
+            if owner in windows:
+                windows[alias] = windows[owner]
+    snapshot = (tuple(models) if complete else (), windows)
+    if snapshot[0] or windows:
+        _catalog_cache[scope] = (time.monotonic(), snapshot)
+    return snapshot
 
 
 def dedicated_key():
-    import os
+    from hermes_cli.config import get_env_value_prefer_dotenv
     from hermes_cli.auth import read_credential_pool
-    key = os.environ.get('MISTRAL_VIBE_API_KEY', '').strip()
+    key = (get_env_value_prefer_dotenv('MISTRAL_VIBE_API_KEY') or '').strip()
     if key:
         return key
     for row in read_credential_pool(SLUG):
@@ -221,6 +275,57 @@ def _is_server_managed_temperature_rejection(error):
             and 'temperature is controlled by reasoning_effort' in str(detail.get('message', '')))
 
 
+class _StreamCall:
+    """Relay iterates on-loop; auxiliary callers await. Dispatch only once."""
+    def __init__(self, create, kwargs):
+        from concurrent.futures import Future
+        from contextvars import copy_context
+        from threading import Lock
+        self._result = Future()
+        self._lock = Lock()
+        context = copy_context()
+        self._send = lambda: context.run(create, **kwargs)
+
+    def _resolve(self):
+        with self._lock:
+            if not self._result.done():
+                try:
+                    self._result.set_result(self._send())
+                except Exception as error:
+                    self._result.set_exception(error)
+        return self._result.result()
+
+    def __iter__(self):
+        yield from self._resolve()
+
+    @property
+    def response(self):
+        return self._resolve().response
+
+    def close(self):
+        if self._result.done() and self._result.exception() is None:
+            self._result.result().close()
+
+    def __await__(self):
+        return self._async_stream().__await__()
+
+    async def _async_stream(self):
+        import asyncio
+        result = await asyncio.to_thread(self._resolve)
+
+        async def chunks():
+            sentinel = object()
+            iterator = iter(result)
+            try:
+                while True:
+                    item = await asyncio.to_thread(next, iterator, sentinel)
+                    if item is sentinel:
+                        break
+                    yield item
+            finally:
+                await asyncio.to_thread(result.close)
+        return chunks()
+
 class GuardedClient:
     """Validation is deferred: Hermes swallows create_client hook exceptions."""
     # Preserve this guard instead of rebuilding an unguarded AsyncOpenAI client.
@@ -240,25 +345,13 @@ class GuardedClient:
             asyncio.get_running_loop()
         except RuntimeError:
             return self._create(**kwargs)
+        if kwargs.get('stream'):
+            return _StreamCall(self._create, kwargs)
         return self._async_create(**kwargs)
 
     async def _async_create(self, **kwargs):
         import asyncio
-        result = await asyncio.to_thread(self._create, **kwargs)
-        if not kwargs.get('stream'):
-            return result
-        async def chunks():
-            sentinel = object()
-            iterator = iter(result)
-            try:
-                while True:
-                    item = await asyncio.to_thread(next, iterator, sentinel)
-                    if item is sentinel:
-                        break
-                    yield item
-            finally:
-                await asyncio.to_thread(result.close)
-        return chunks()
+        return await asyncio.to_thread(self._create, **kwargs)
 
     def _create(self, **kwargs):
         import httpx
@@ -271,12 +364,29 @@ class GuardedClient:
             kwargs.pop('extra_body', None)
             if 'response_format' in body:
                 kwargs.setdefault('response_format', body['response_format'])
+        # Accept Relay trace context, but don't export arbitrary vendor/user data.
+        headers = kwargs.get('extra_headers')
+        if isinstance(headers, dict) and all(isinstance(k, str) and k.lower() in
+                ('traceparent', 'tracestate', 'baggage') for k in headers):
+            kwargs.pop('extra_headers')
+            trace = {k.lower(): value for k, value in headers.items() if k.lower() == 'traceparent'}
+        else:
+            trace = {}
         if (str(self.kwargs.get('base_url') or BASE).rstrip('/') != BASE
                 or any(kwargs.get(k) for k in ('extra_headers', 'extra_body', 'extra_query'))):
             raise RuntimeError('Provider restricted to its fixed origin and request headers')
+        if trace:
+            kwargs['extra_headers'] = trace
         key = dedicated_key()
         if not key:
             raise RuntimeError('Missing dedicated MISTRAL_VIBE_API_KEY; run hermes auth add mistral-api')
+        # Hermes owns prefix, tool and logical session identity. Namespace its
+        # opaque key per profile at dispatch, including for shared API accounts.
+        cache_key = kwargs.get('prompt_cache_key')
+        if isinstance(cache_key, str) and cache_key:
+            from hermes_constants import get_hermes_home
+            home = get_hermes_home().resolve()
+            kwargs['prompt_cache_key'] = 'pck_' + _key_fingerprint(f'{SLUG}\0{home}\0{cache_key}')
         requested_model = kwargs.get('model')
         key_fingerprint = _key_fingerprint(key)
         temperature_scope = (requested_model, key_fingerprint)
@@ -315,36 +425,14 @@ class GuardedClient:
 
 class VibeProfile(ProviderProfile):
     def get_model_context_length(self, model):
-        """Use the Vibe account's model catalogue, not a generic model guess."""
-        import httpx
-        import time
+        return self.live_context_length(model)
+
+    def live_context_length(self, model, *, api_key='', base_url=''):
+        if not isinstance(model, str) or str(base_url or BASE).rstrip('/') != BASE:
+            return None
         key = dedicated_key()
-        if not key or not isinstance(model, str):
-            return None
-        scope = _catalog_scope(key)
-        cached = _context_catalog_cache.get(scope)
-        if cached and time.monotonic() - cached[0] < _CATALOG_TTL:
-            return cached[1].get(model)
-        try:
-            with httpx.Client(transport=httpx.HTTPTransport(), follow_redirects=False,
-                    trust_env=False, timeout=8, headers={'Authorization':'Bearer ' + key,
-                    'Accept':'application/json', 'User-Agent':UA}) as http:
-                response = http.get(BASE + '/models')
-                response.raise_for_status()
-                data = response.json()
-            items = data.get('data') if isinstance(data, dict) else None
-            if not isinstance(items, list):
-                return None
-            lengths = {item['id']: item['max_context_length'] for item in items
-                       if isinstance(item, dict) and isinstance(item.get('id'), str)
-                       and type(item.get('max_context_length')) is int
-                       and item['max_context_length'] > 0}
-            if not lengths:
-                return None
-            _context_catalog_cache[scope] = (time.monotonic(), lengths)
-            return lengths.get(model)
-        except (httpx.HTTPError, ValueError, TypeError):
-            return None
+        snapshot = _catalog(key) if key else None
+        return snapshot[1].get(model.strip()) if snapshot else None
 
     def build_api_kwargs_extras(self, *, reasoning_config=None, model=None, **context):
         """Translate Hermes reasoning config to the relay's top-level ``reasoning_effort``.
@@ -360,51 +448,23 @@ class VibeProfile(ProviderProfile):
         effort = re_.requested_effort(reasoning_config)
         if effort in (None, 'none'):
             return extra_body, top_level
+        # Hermes clamps requests below the minimum up to the first level.
+        # For high-only models that would enable expensive reasoning silently.
+        if efforts == ('high',):
+            if effort in ('high', 'xhigh', 'max', 'ultra'):
+                top_level['reasoning_effort'] = 'high'
+            return extra_body, top_level
         clamped = re_.clamp_effort(effort, efforts, _GLM_XHIGH_TO_MAX)
         if clamped in efforts:
             top_level['reasoning_effort'] = clamped
         return extra_body, top_level
 
     def fetch_models(self, **kwargs):
-        import httpx
-        requested_base = str(kwargs.get('base_url') or BASE).rstrip('/')
-        if requested_base != BASE:
+        if str(kwargs.get('base_url') or BASE).rstrip('/') != BASE:
             return None
         key = dedicated_key()
-        if not key:
-            return None
-        cached = _cached_catalog(key)
-        if cached is not None:
-            return cached
-        try:
-            with httpx.Client(transport=httpx.HTTPTransport(), follow_redirects=False,
-                    trust_env=False, timeout=8, headers={'Authorization':'Bearer ' + key,
-                    'Accept':'application/json', 'User-Agent':UA}) as http:
-                response = http.get(BASE + '/models')
-                response.raise_for_status()
-                data = response.json()
-            items = data.get('data') if isinstance(data, dict) else None
-            if not isinstance(items, list):
-                return None
-            models = []
-            for item in items:
-                if not isinstance(item, dict):
-                    return None
-                model_id = item.get('id')
-                capabilities = item.get('capabilities')
-                if (not isinstance(model_id, str) or not model_id.strip()
-                        or model_id != model_id.strip()
-                        or not isinstance(capabilities, dict)
-                        or not isinstance(capabilities.get('completion_chat'), bool)):
-                    return None
-                if capabilities['completion_chat'] and model_id not in models:
-                    models.append(model_id)
-            if not models:
-                return None
-            _store_catalog(key, models)
-            return models
-        except (httpx.HTTPError, ValueError, TypeError):
-            return None
+        snapshot = _catalog(key) if key else None
+        return list(snapshot[0]) if snapshot and snapshot[0] else None
 
     def fetch_account_usage(self, *, base_url=None, api_key=None):
         # Read-only, spends no tokens. Stay on /v1/billing/budget: the console
@@ -464,11 +524,26 @@ def _budget_windows(data):
     return windows
 
 
+def _metadata_fields():
+    # Older Hermes versions reject fields they do not yet expose.
+    from dataclasses import fields
+    models = ('mistral-large-4', 'mistral-large-4-0', 'zai-glm-5-3', 'zai-glm-5-3-flash',
+              'zai-glm-5', 'zai-glm-latest', 'zai-glm-5-2', *_VIBE_MISTRAL5_TOKENS,
+              *_HIGH_ONLY_IDS, *_DEEPSEEK_IDS)
+    metadata = {
+        'supports_prompt_cache_key': True,
+        'metadata_hostnames': ('api.mistral.ai',),
+        'model_capabilities': {model: {'supports_reasoning': True} for model in models},
+        'setup_reasoning_efforts': _relay_effort_set,
+    }
+    return {f.name: metadata[f.name] for f in fields(ProviderProfile) if f.name in metadata}
+
+
 profile = VibeProfile(
     name=SLUG, display_name='Mistral Vibe',
     description='Unofficial community plugin; subscription coverage not guaranteed',
     auth_type='api_key', auth_handler=auth_handler, env_vars=('MISTRAL_VIBE_API_KEY',),
     base_url=BASE, fallback_models=(MODEL,), default_aux_model=MODEL,
     supports_health_check=False, supports_model_listing=True,
-    default_headers={'User-Agent': UA},
+    default_headers={'User-Agent': UA}, **_metadata_fields(),
 )

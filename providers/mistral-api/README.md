@@ -70,7 +70,10 @@ Les sections suivantes détaillent chaque étape et les options.
   `mistral-large-4`/`mistral-large-4-0` : `low`/`medium`/`high`, live
   2026-11-10 ;
   `mistral-5-flash`/`mistral-5-0-flash`/`mistral-5-nano`/`mistral-5-0-nano` :
-  `low`/`high`/`max`, live 2026-12-23). L'effort configuré dans Hermes
+  `low`/`high`/`max`, live 2026-12-23 ; DeepSeek V4 : `low`/`high`/`max` ;
+  Medium 3 et les alias reconnus de Small, Magistral et Vibe CLI : `high`
+  uniquement pour une demande explicite de niveau `high` ou supérieur,
+  sinon le champ est omis). L'effort configuré dans Hermes
   (`agent.reasoning_effort`, ex. `medium`) est ramené au niveau supporté le
   plus proche sans jamais escalader ; tout autre modèle garde l'effort par
   défaut du relay (fail-closed) ;
@@ -196,6 +199,11 @@ garde-fous de requête. Aucun compte ni secret réel n’est requis.
 - Le client accepte seulement `mistral-vibe-cli-latest` ou un modèle chat du
   catalogue courant de la clé dédiée. Les erreurs remontent sans substitution
   interne.
+- Sur les versions compatibles, Hermes génère `prompt_cache_key` à partir du
+  préfixe stable, des outils et de la portée logique de la session. Le connecteur
+  sépare ces clés par domicile Hermes avant envoi, sans transmettre le chemin.
+  Sans clé fournie, aucun champ n’est ajouté. Le serveur décide de la réutilisation
+  effective ; ce mécanisme de routage ne constitue pas un contrôle d’accès.
 - Le cache mémoire est séparé par fournisseur, domicile Hermes et empreinte non
   secrète de la clé. La clé brute n’est pas mise en cache.
 - `auth status`, `whoami` ou `GET /models` ne prouvent ni la couverture tarifaire,
