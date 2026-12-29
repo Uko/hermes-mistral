@@ -18,6 +18,26 @@ class LiveChecks(unittest.TestCase):
         for route in ("mistral-api", "mistral-acp"):
             self.assertIn(route, buffer.getvalue())
 
+    def test_multipart_history_and_final_answer_require_exact_visible_text(self):
+        import live_checks as checks
+
+        def create(**kw):
+            parts = [
+                {"type": "text", "text": "ab"},
+                {"type": "thinking", "text": "hidden"},
+                {"type": "text", "text": "cd"},
+            ]
+            if kw["stream"]:
+                return [NS(choices=[NS(delta=NS(content=parts), finish_reason="stop")])]
+            return NS(choices=[NS(message=NS(content=parts, tool_calls=[]), finish_reason="stop")])
+
+        client = NS(chat=NS(completions=NS(create=create)))
+        for case in ("history", "chain"):
+            with self.subTest(case=case):
+                self.assertEqual(checks.exercise(client, "test", case, "abcd", []), 0)
+                with self.assertRaises(checks.Mismatch):
+                    checks.exercise(client, "test", case, "ab", [])
+
     def test_chained_results_and_no_fallback(self):
         import live_checks as checks
 
@@ -42,7 +62,7 @@ class LiveChecks(unittest.TestCase):
 
         with patch.object(checks, "connect", connect), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(checks.main(["--billable", "--case", "recovery"]), 0)
-        self.assertEqual(calls, ["mistral-5-0-nano"] * 4 + ["mistral-5-nano"] * 4)
+        self.assertEqual(calls, ["mistral-5-0-flash"] * 4 + ["mistral-5-flash"] * 4)
 
     def test_errors_and_wrong_answers_fail_without_leaking_text(self):
         import live_checks as checks
@@ -132,7 +152,7 @@ class LiveChecks(unittest.TestCase):
             patch.object(acp, "turn_services", services),
             patch.object(api, "dedicated_key", return_value="synthetic"),
             patch.object(
-                type(routes["mistral-api"]), "fetch_models", return_value=["mistral-5-nano"]
+                type(routes["mistral-api"]), "fetch_models", return_value=["mistral-5-flash"]
             ),
             patch("openai.OpenAI") as client,
             contextlib.redirect_stdout(io.StringIO()) as output,
@@ -153,4 +173,4 @@ class LiveChecks(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 checks.main(["--bill"])
         self.assertIn("mistral-acp acp-test", output.getvalue())
-        self.assertIn("mistral-api mistral-5-nano", output.getvalue())
+        self.assertIn("mistral-api mistral-5-flash", output.getvalue())

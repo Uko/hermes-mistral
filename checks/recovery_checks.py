@@ -21,15 +21,7 @@ CORRECT = ("exact", "with_text")
 
 
 def classify(text, code):
-    if isinstance(text, list):
-        text = "".join(
-            part["text"]
-            for part in text
-            if isinstance(part, dict)
-            and part.get("type") == "text"
-            and isinstance(part.get("text"), str)
-        )
-    text = (text or "").strip()
+    text = live.visible_text(text).strip()
     if not text:
         return "empty"
     if text == code:

@@ -7,8 +7,8 @@ python checks/live_checks.py
 ```
 
 This prints six `DRY` rows without loading either client. It is **not** a pass.
-ACP requests the ID Vibe confirms (`mistral-5-0-nano`); API requests the
-catalogue name (`mistral-5-nano`). These are test settings, not a
+ACP requests the ID Vibe confirms (`mistral-5-0-flash`); API requests the
+catalogue name (`mistral-5-flash`). These are test settings, not a
 change to the model used by either connector in normal operation.
 
 ## Offline regression tests
@@ -54,7 +54,9 @@ it does not dispatch model-supplied commands or load conversation history.
 
 ## Interpreting and extending the checks
 
-Require `PASS` for each requested route and case. A nonzero exit means at least
+The paired checks join visible text parts in order before comparing the full
+answer, including for streamed responses. Require `PASS` for each case and route.
+A nonzero exit means at least
 one check failed or the invocation was invalid. The runner reports a mismatch
 category or exception class instead of dumping response bodies. A mismatch is
 an observation, not proof of a connector defect: the model may also have failed
@@ -107,8 +109,8 @@ For comparisons, use a fresh process per invocation. Add `--checkout PATH`
 pointing at a trusted candidate repository root to use its providers with this
 runner. Record the checkout SHA, stock Vibe version, Hermes version, route and
 model with each result. Compare the same cases and change one dependency at a
-time. For a Flash control use `--model mistral-5-0-flash` on ACP or
-`--model mistral-5-flash` on API. Nano parity in a sample is not a guarantee.
+time. For a Nano control use `--model mistral-5-0-nano` on ACP or
+`--model mistral-5-nano` on API.
 Use a separate test profile with the candidate stock client configured. The
 runner does not install or modify Vibe or bypass version checks. Its ACP test
 subclass depends on private connector session methods: verify the observer on
