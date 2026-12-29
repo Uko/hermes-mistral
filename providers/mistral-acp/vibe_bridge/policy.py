@@ -8,6 +8,9 @@ through this ACP path. Until a separate boundary is proven, refuse execution.
 import re
 
 
+MINIMAL_HARNESS_PROMPT = True
+
+
 class UnsupportedVibe(RuntimeError):
     pass
 
@@ -39,5 +42,5 @@ def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execut
         # Keep session creation and the imported plugin lock on the same
         # reviewed defaults, independent of upstream experiment rollouts.
         'experimental_target_runtime': False,
-        'experimental_minimal_harness_prompt': False,
+        'experimental_minimal_harness_prompt': MINIMAL_HARNESS_PROMPT,
     }

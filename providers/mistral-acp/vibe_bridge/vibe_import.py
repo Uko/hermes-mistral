@@ -92,18 +92,22 @@ def export_history(rows, *, source_root):
 
 
 async def _pin_import_plugins(host, sid, root, storage):
-    """Match the isolated ACP home: packaged plugins only, no host discovery."""
+    """Match the isolated ACP session’s built-in roots without host discovery."""
     from vibe.app_server._plugins import (
         UnifiedPluginProvider, installed_plugin_scopes, requested_plugin_definitions,
-        resolve_session_plugins,
+        packaged_builtin_plugin_roots, resolve_session_plugins, session_builtin_plugin_roots,
     )
     from vibe.core.config.harness_files import HarnessFilesManager
 
     files = HarnessFilesManager(sources=(), cwd=root)
-    plugins = await resolve_session_plugins(files)
+    from vibe_bridge.policy import MINIMAL_HARNESS_PROMPT
+    roots = session_builtin_plugin_roots(
+        packaged_builtin_plugin_roots(), minimal_harness_prompt=MINIMAL_HARNESS_PROMPT,
+    )
+    plugins = await resolve_session_plugins(files, builtin_plugin_roots=roots)
     requested = requested_plugin_definitions(plugins)
     provider = UnifiedPluginProvider(
-        storage_root=storage, workdir=root, harness_files=files,
+        storage_root=storage, workdir=root, harness_files=files, builtin_plugin_roots=roots,
         installed_roots={p.name: p.root for p in plugins.materialized.resolution.plugins},
         installed_scopes=installed_plugin_scopes(plugins),
     )

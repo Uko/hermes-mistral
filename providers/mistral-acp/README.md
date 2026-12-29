@@ -8,11 +8,11 @@ This is the Linux/Docker implementation. It is not a generic drop-in for arbitra
 
 - Use a compatible Hermes environment (development baseline: Hermes 1.0.8-based runtime) with Python 3.11+ and `httpx`.
 - The launcher expects Docker, the image named in [launcher.py](vibe_bridge/launcher.py), a Vibe **3.2.9** virtual environment with `lib/python3.14/site-packages`, and a compatible standalone Python runtime with `bin/python3.14` (development baseline: 3.14.5). The two paths below are directories, not executable files. Make sure the runtime and image match your architecture.
-- The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner. Before ACP resumes imported history, the bridge pins the packaged plugins in the isolated session using Vibe’s own plugin store. This prevents a fresh import from announcing a plugin change the user never made.
+- The Vibe executable is unmodified. History import relies on version-specific Vibe internals. Other versions are not supported by this runner. Before ACP resumes imported history, the bridge pins the selected plugins in the isolated session using Vibe’s own plugin store. This prevents a fresh import from announcing a plugin change the user never made.
 
 Upgrade the connector and Vibe environment as a pair. Install `mistral-vibe==3.2.9` in a new environment rather than updating the previous one in place. To roll back, restore both the previous connector and its matching environment. The runner and native catalogue reject other versions before use.
 
-The generated Vibe configuration explicitly disables the experimental target runtime and minimal harness prompt. The packaged plugin lock used for history import must match the plugins the session loads. Do not toggle the minimal prompt in isolation.
+This trial enables the minimal harness prompt, filters the imported plugin roots through Vibe’s matching session selector and keeps the experimental target runtime off. The normal bridge tool restrictions remain in force. The packaged plugin lock used for history import must match the plugins the session loads. Do not toggle the minimal prompt in isolation.
 
 For large outputs, prefer paged or filtered Hermes tools. Above 8 MiB of serialized tool result, Vibe can give a nested program `tool_result_too_large` with an excerpt and a path inside its disposable sandbox. That path is **not** a Hermes workspace path. This does not mean the operation failed to execute; do not repeat side effects to obtain the full output.
 
