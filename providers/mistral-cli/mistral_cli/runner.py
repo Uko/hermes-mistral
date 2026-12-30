@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
+import signal
 from vibe_bridge.fixed_relay import LocalRelay
 from vibe_bridge.policy import checked_policy
 from vibe_bridge.tool_identity import tool_call_identity
@@ -22,7 +24,7 @@ def emit(**fields):
 
 
 def configure(req):
-    for path in (WORK, ROOT / "home", HOME, HOME / "agents", HOME / "prompts"):
+    for path in (HOME / "agents", HOME / "prompts"):
         path.mkdir(mode=0o700)
     (ROOT / "request").write_text(json.dumps(req))
     (HOME / "prompts/hermes.md").write_text(req["system"])
@@ -185,7 +187,7 @@ class Session:
                 self.text += value
             emit(delta={kind: value})
 
-    async def drive(self, req, sock, sid):
+    async def drive(self, req, sock, sid, timings):
         hello = await self.rpc(
             "initialize",
             clientInfo=dict(name="mistral-cli", version="1", entrypoint="programmatic"),
@@ -223,6 +225,7 @@ class Session:
             )
         ):
             raise ValueError
+        emit(ready=True, **timings)
         turn = await self.rpc(
             "turn/start",
             sessionId=actual,
@@ -264,7 +267,53 @@ async def main():
     os.umask(0o077)
     if importlib.metadata.version("mistral-vibe") != VERSION:
         raise ValueError
+    for directory in (WORK, ROOT / "home", HOME):
+        directory.mkdir(mode=0o700)
+    path = HOME / "agent.sock"
+    warm = len(sys.argv) == 3 and sys.argv[1] == "standby"
+    timings = {}
+    control = None
+    if warm:
+        from vibe_bridge.standby import receive
+
+        signal.alarm(90)
+        started = time.monotonic()
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "mistral_cli.preload",
+            "--agent-socket",
+            str(path),
+            cwd=WORK,
+            env=dict(os.environ, NO_PROXY="*"),
+            stdin=-1,
+            stdout=-1,
+            stderr=-3,
+            limit=16777216,
+        )
+        # Prepare the history converter concurrently with the app-server.
+        # The actual import of conversation data remains below the claim.
+        import vibe_bridge.vibe_import  # noqa: F401
+        import vibe.core.session.session_interop  # noqa: F401
+        import mistralai_vibe_local_harness.vibe  # noqa: F401
+
+        if await proc.stdout.readline() != b"ready\n":
+            raise RuntimeError("preload failed")
+        ready = time.monotonic()
+        signal.alarm(0)
+        control = receive(int(sys.argv[2]))
+        # The host may vanish between checkout and handoff. Bound orphan life.
+        signal.alarm(90)
+        timings = dict(
+            preload_ms=round((ready - started) * 1000),
+            idle_ms=round((time.monotonic() - ready) * 1000),
+        )
     req = json.load(sys.stdin)
+    credential = (
+        req.pop("credential") if warm else Path("/credential").read_text().strip()
+    )
+    if not credential:
+        raise ValueError
     configure(req)
     sid = None
     if req["history"]:
@@ -281,34 +330,43 @@ async def main():
     relay = LocalRelay("/sockets/inference.sock", port=443)
     await relay.start()
     sock = Socket(req)
-    path = HOME / "agent.sock"
     async with await asyncio.start_unix_server(sock.serve, path, limit=8388608):
         path.chmod(0o600)
-        env = dict(
-            os.environ,
-            MISTRAL_API_KEY=Path("/credential").read_text().strip(),
-            NO_PROXY="*",
-        )
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            "from vibe.app_server.stdio import main; main()",
-            "--agent-socket",
-            str(path),
-            cwd=WORK,
-            env=env,
-            stdin=-1,
-            stdout=-1,
-            stderr=-3,
-            limit=16777216,
-        )
+        if warm:
+            proc.stdin.write((json.dumps(credential) + "\n").encode())
+            await proc.stdin.drain()
+            from vibe_bridge.timeout_policy import TurnTimeouts
+
+            signal.alarm(int(TurnTimeouts().turn))
+        else:
+            env = dict(
+                os.environ,
+                MISTRAL_API_KEY=credential,
+                NO_PROXY="*",
+            )
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                "from vibe.app_server.stdio import main; main()",
+                "--agent-socket",
+                str(path),
+                cwd=WORK,
+                env=env,
+                stdin=-1,
+                stdout=-1,
+                stderr=-3,
+                limit=16777216,
+            )
         try:
-            await Session(proc).drive(req, sock, sid)
+            await Session(proc).drive(req, sock, sid, timings)
         finally:
             if proc.returncode is None:
                 proc.kill()
             await proc.wait()
             await relay.close()
+    if control is not None:
+        control.sendall(b"0")
+        control.close()
 
 
 if __name__ == "__main__":

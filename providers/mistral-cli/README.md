@@ -6,7 +6,7 @@ It advertises the request's functions on an experimental agent socket; that sock
 **never executes** a tool. It aborts dispatch and the provider returns validated
 `post_llm` calls to Hermes. Approvals and tool execution remain outside Vibe.
 Strict hooks restrict model selection, additional inference and native tool use.
-There is no warm pool, MCP server, automatic replay or alternate inference route.
+There is no MCP server, automatic replay or alternate inference route.
 
 ## Install from source
 
@@ -30,6 +30,36 @@ Use the matching source revision for both folders. The `vibe_bridge` library is
 required; registering ACP is not. Ensure the same paths are present in the actual
 service environment. After reload select `/model mistral-cli:mistral-5-0-flash`.
 Remove only the CLI plugin to uninstall; do not remove settings used by ACP.
+
+## Optional blank app-server pool
+
+Default: disabled. For trusted Linux gateways using the same UID and local Docker,
+set the following in the gateway environment:
+
+```sh
+MISTRAL_CLI_POOL_DIR=/absolute/private/host/path
+MISTRAL_CLI_POOL_SIZE=1
+MISTRAL_CLI_IDLE_SECONDS=3600
+```
+
+Prepare a host-only directory owned by the gateway user (0700, on the same
+filesystem as the request sockets). Keep code and runtime paths immutable.
+Size is the number of *idle or starting* containers (0 disables, maximum 8);
+TTL starts after imports (1–86400 seconds). These limits apply separately to
+CLI and ACP. Sharing a root directory does not share their containers.
+
+A miss runs cold. After model verification the gateway can start a replacement
+in the background. A spare imports stock Vibe's stdio entrypoint, lazy serving modules and
+history converter, but waits before starting the server. These imports depend
+on the pinned 3.2.9 package layout. It has no profile key, prompt, tools, history or inference
+route. Claim links just the inference socket and transfers a private stdin frame.
+The server starts with the claiming request's settings. Claimed containers are
+never returned to the pool. Failure after claim does not retry the request.
+Idle spares expire without a scheduler; metadata is swept on next access.
+
+INFO logs report pool status and checkout, preload, idle and request-to-ready
+milliseconds without messages or credentials. Ready time excludes inference;
+preloading does not cache conversations or guarantee faster model output.
 
 ## Contract and limits
 
@@ -56,10 +86,14 @@ python -m unittest discover -s tests -v
 python live_check.py --vibe /absolute/path/to/vibe-3.2.9 --python /absolute/path/to/python-3.14.5
 ```
 
-The live check overrides only the two runtime paths for this process. It supplies a
+Add `--warm` to the live command to use a private test pool and check that the
+second request consumes the spare and its replacement expires. This mode waits
+for imports and expiry and may take several minutes.
+
+The live check overrides the two runtime paths for this process. It supplies a
 fresh random receipt locally after the first tool request and checks for that value
 in the streamed continuation. It does not approve or run real host tools.
 
 Design reference: [KlementXV/hermes-vibe-cli](https://github.com/KlementXV/hermes-vibe-cli),
 MIT, revision `adc9a653f6b7e8da03351c06b1b90762cc097864`. This implementation uses
-one isolated stdio process and shared ACP history projection rather than a shared pool.
+one isolated stdio process per request and shared ACP history projection, not a persistent session.
