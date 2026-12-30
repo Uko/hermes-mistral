@@ -12,6 +12,17 @@ This is the Linux/Docker implementation. It is not a generic drop-in for arbitra
 
 Upgrade the connector and Vibe environment as a pair. Install `mistral-vibe==3.2.9` in a new environment rather than updating the previous one in place. To roll back, restore both the previous connector and its matching environment. The runner and native catalogue reject other versions before use.
 
+### Precompile before the read-only mount
+
+After installing dependencies, while the new environment is still offline and writable, use the same Python that the container mounts at `/python`. Set `VIBE` and `PYTHON` to the absolute Vibe environment and standalone Python directories, respectively. Run this again after rebuilding or updating dependencies:
+
+```sh
+: "${VIBE:?set the Vibe environment directory}" "${PYTHON:?set the standalone Python directory}"
+"$PYTHON/bin/python3.14" -B -m compileall -q -f -s "$VIBE" -p /vibe "$VIBE/lib/python3.14/site-packages"
+```
+
+Require a successful exit before switching environments. This writes bytecode next to the installed sources with `/vibe` as the container path. The read-only mount prevents a cold process from persisting missing caches. Do not commit `.pyc` files, precompile with a different interpreter, or make the runtime writable inside the container. Smoke-test two concurrent cold starts and time `initialize` separately from history import. Keep the previous environment for rollback.
+
 The bridge enables the minimal harness prompt, filters the imported plugin roots through Vibe’s matching session selector and keeps the experimental target runtime off. The normal bridge tool restrictions remain in force. The packaged plugin lock used for history import must match the plugins the session loads. Do not toggle the minimal prompt in isolation.
 
 For large outputs, prefer paged or filtered Hermes tools. When Hermes returns a persisted-output receipt, use the authorized `read_file` tool with line offset and limit on the Hermes path; do not repeat the operation.
