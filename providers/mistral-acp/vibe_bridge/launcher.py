@@ -26,7 +26,7 @@ def sandbox_args():
     return args
 
 
-def docker_argv(*, project, vibe, python, sockets, credential, tools=(), native_names=(), system_prompt_file=None, history_file=None):
+def docker_argv(*, project, vibe, python, sockets, credential, tools=(), native_names=(), system_prompt_file=None, history_file=None, cli_name=None):
     if history_file and not system_prompt_file:
         raise ValueError('history requires system prompt')
     paths = [project, vibe, python, sockets, credential] + ([system_prompt_file] if system_prompt_file else []) + ([history_file] if history_file else [])
@@ -45,4 +45,7 @@ def docker_argv(*, project, vibe, python, sockets, credential, tools=(), native_
              '--env', 'VIBE_BRIDGE_TOOLS=' + json.dumps(list(tools)),
              '--env', 'VIBE_BRIDGE_NATIVE_TOOLS=' + json.dumps(native_names),
              '--entrypoint', '/python/bin/python3.14', IMAGE, '-m', 'vibe_bridge.container_runner']
+    if cli_name is not None:
+        args[2:2] = ['--name', cli_name, '--pull=never']
+        args[-1] = 'mistral_cli.runner'
     return args

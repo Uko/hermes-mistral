@@ -46,7 +46,7 @@ def classify_acp_error(error, **context):
             'error_context': {'acp_failure': failure, 'display_message': messages[failure]}}
 
 
-class VibeBridgeProfile(ProviderProfile):
+class VibeProfile(ProviderProfile):
     def build_api_kwargs_extras(self, *, reasoning_config=None, model=None, **context):
         from agent import reasoning_effort
         requested = reasoning_effort.requested_effort(reasoning_config)
@@ -123,6 +123,8 @@ class VibeBridgeProfile(ProviderProfile):
                 return row['access_token'], 'mistral-api-pool'
         return '', ''
 
+
+class VibeBridgeProfile(VibeProfile):
     def create_client(self, **kwargs):
         from hermes_constants import get_hermes_home
         from vibe_bridge.clean_no_tool import CleanNoToolClient

@@ -1,0 +1,298 @@
+"""Disposable container. No MCP, host tool implementation or shell callback."""
+
+import asyncio
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import sys
+from vibe_bridge.fixed_relay import LocalRelay
+from vibe_bridge.policy import checked_policy
+from .protocol import result
+
+ROOT = Path("/tmp")
+HOME = ROOT / "vibe"
+WORK = ROOT / "work"
+VERSION = "3.2.9"
+
+
+def emit(**fields):
+    print(json.dumps(fields), flush=True)
+
+
+def configure(req):
+    for path in (WORK, ROOT / "home", HOME, HOME / "agents", HOME / "prompts"):
+        path.mkdir(mode=0o700)
+    (ROOT / "request").write_text(json.dumps(req))
+    (HOME / "prompts/hermes.md").write_text(req["system"])
+    (HOME / "agents/hermes.toml").write_text('system_prompt_id = "hermes"\n')
+    cfg = checked_policy(VERSION)
+    cfg.update(
+        enabled_tools=["__no_native_tools__"],
+        disabled_tools=["ask_user_question", "cron"],
+        enable_update_checks=False,
+        enable_auto_update=False,
+        enable_telemetry=False,
+        active_model=req["model"],
+    )
+    model = dict(name=req["model"], alias=req["model"], provider="mistral")
+    if req["thinking"]:
+        model["thinking"] = req["thinking"]
+
+    def toml(values):
+        return "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items())
+
+    (HOME / "config.toml").write_text(toml(cfg) + "[[models]]\n" + toml(model))
+    cmd = "/python/bin/python3.14 -I /project/mistral_cli/hook.py"
+    (HOME / "hooks.toml").write_text(
+        "".join(
+            "[[hooks]]\n"
+            + toml(
+                dict(
+                    name="guard-" + kind,
+                    type=kind,
+                    command=cmd,
+                    strict=True,
+                    timeout=30,
+                )
+            )
+            for kind in ("pre_llm", "post_llm", "pre_tool")
+        )
+    )
+
+
+class Socket:
+    def __init__(self, req):
+        self.req = req
+        self.ready = False
+        self.failed = False
+        self.calls = []
+
+    async def serve(self, reader, writer):
+        try:
+            msg = json.loads(await reader.readline())
+            method, params = msg["method"], msg["params"]
+            reply = dict(jsonrpc="2.0", id=msg["id"])
+            if (
+                method == "agent/initialize"
+                and not self.ready
+                and params["protocolVersion"] == 2
+                and params["vibeVersion"] == VERSION
+            ):
+                self.ready = True
+                reply["result"] = dict(protocolVersion=2, tools=self.req["tools"])
+            else:
+                if (
+                    self.ready
+                    and method == "tools/call"
+                    and params["name"] in {"hermes." + key for key in self.req["names"]}
+                ):
+                    self.calls.append(params["name"])
+                else:
+                    self.failed = True
+                reply["error"] = dict(code=-32002, message="Return control to Hermes")
+            writer.write((json.dumps(reply) + "\n").encode())
+            await writer.drain()
+        except Exception:
+            self.failed = True
+        finally:
+            writer.close()
+
+
+class Session:
+    def __init__(self, proc):
+        self.proc = proc
+        self.seq = 0
+        self.kinds = {}
+        self.text = ""
+        self.done = None
+        self.aborted = False
+
+    async def rpc(self, method, **params):
+        self.seq += 1
+        message = dict(jsonrpc="2.0", method=method, params=params)
+        if method != "initialized":
+            message["id"] = self.seq
+        self.proc.stdin.write((json.dumps(message) + "\n").encode())
+        await self.proc.stdin.drain()
+        if method != "initialized":
+            while True:
+                msg = await self.read()
+                if msg.get("id") == self.seq:
+                    return msg["result"]
+
+    async def read(self):
+        msg = json.loads(await self.proc.stdout.readline())
+        method, p = msg.get("method"), msg.get("params", {})
+        if method == "turn/completed":
+            self.done = p["turn"]
+        elif method == "agentSocket/aborted":
+            self.aborted = True
+        elif method == "history/entryAdded":
+            e = p["entry"]
+            if e["type"] == "message" and e["role"] == "assistant":
+                self.kinds[e["id"]] = "content"
+                self.delta("content", "".join(c.get("text", "") for c in e["content"]))
+            elif e["type"] == "reasoning":
+                self.kinds[e["id"]] = "reasoning_content"
+                self.delta("reasoning_content", e.get("text"))
+        elif method == "history/entryUpdated":
+            kind = self.kinds.get(p["entryId"])
+            for op in p["patch"]:
+                if (
+                    kind
+                    and op["op"] == "append"
+                    and op["path"]
+                    == ("/content/0/text" if kind == "content" else "/text")
+                ):
+                    self.delta(kind, op["value"])
+        return msg
+
+    def delta(self, kind, value):
+        if value:
+            if kind == "content":
+                self.text += value
+            emit(delta={kind: value})
+
+    async def drive(self, req, sock, sid):
+        hello = await self.rpc(
+            "initialize",
+            clientInfo=dict(name="mistral-cli", version="1", entrypoint="programmatic"),
+            capabilities=dict(callbackKinds=[]),
+        )
+        if hello["serverInfo"]["version"] != VERSION:
+            raise ValueError
+        await self.rpc("initialized")
+        options = dict(
+            agent="hermes",
+            cwd=str(WORK),
+            enabledTools=["__no_native_tools__"],
+            disabledTools=["ask_user_question", "cron"],
+            maxTurns=1,
+            headless=True,
+        )
+        extra = dict(sessionId=sid) if sid else {}
+        opened = await self.rpc(
+            "session/resume" if sid else "session/start",
+            agentConfig=options,
+            historyLimit=1,
+            **extra,
+        )
+        actual = opened["state"]["session"]["id"]
+        if sid and sid != actual:
+            raise ValueError
+        await self.rpc("session/ready/wait", sessionId=actual, integrations=True)
+        config = (await self.rpc("config/effective/read", sessionId=actual))["config"]
+        if (
+            not sock.ready
+            or sock.failed
+            or (
+                req["thinking"]
+                and config["models"][req["model"]]["thinking"] != req["thinking"]
+            )
+        ):
+            raise ValueError
+        turn = await self.rpc(
+            "turn/start",
+            sessionId=actual,
+            message=[dict(type="text", text=req["prompt"])],
+        )
+        while self.done is None:
+            await self.read()
+        stats = (await self.rpc("runtime/read", sessionId=actual))["runtime"]["stats"]
+        if (
+            self.done["id"] != turn["turn"]["id"]
+            or sock.failed
+            or (ROOT / "denied").exists()
+            or not (ROOT / "pre_llm").exists()
+        ):
+            raise ValueError
+        answer = result(req, json.loads((ROOT / "post_llm").read_text()))
+        calls = answer["tool_calls"]
+        if self.aborted != bool(sock.calls) or bool(calls) != bool(sock.calls):
+            raise ValueError
+        if not calls and self.done["status"] != "completed":
+            raise ValueError
+        text = answer["content"] or ""
+        if not text.startswith(self.text):
+            raise ValueError
+        self.delta("content", text[len(self.text) :])
+        await self.rpc("session/stop", sessionId=actual)
+        finish = "tool_calls" if calls else "stop"
+        if self.done.get("stopReason") == "length" or self.done.get("budgetStopReason"):
+            if calls:
+                raise ValueError
+            finish = "length"
+        emit(
+            answer=answer,
+            finish=finish,
+            prompt=stats["sessionPromptTokens"],
+            completion=stats["sessionCompletionTokens"],
+            cached=stats.get("sessionCachedTokens") or 0,
+        )
+
+
+async def main():
+    os.umask(0o077)
+    if importlib.metadata.version("mistral-vibe") != VERSION:
+        raise ValueError
+    req = json.load(sys.stdin)
+    configure(req)
+    sid = None
+    if req["history"]:
+        from vibe_bridge.vibe_import import import_history
+        from vibe.core.config.models import SessionLoggingConfig
+        import secrets
+
+        sid = await import_history(
+            req["history"],
+            source_session_id=secrets.token_hex(16),
+            cwd=str(WORK),
+            save_dir=SessionLoggingConfig().save_dir,
+        )
+    relay = LocalRelay("/sockets/inference.sock", port=443)
+    await relay.start()
+    sock = Socket(req)
+    path = HOME / "agent.sock"
+    async with await asyncio.start_unix_server(sock.serve, path, limit=8388608):
+        path.chmod(0o600)
+        env = dict(
+            os.environ,
+            MISTRAL_API_KEY=Path("/credential").read_text().strip(),
+            NO_PROXY="*",
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "from vibe.app_server.stdio import main; main()",
+            "--agent-socket",
+            str(path),
+            cwd=WORK,
+            env=env,
+            stdin=-1,
+            stdout=-1,
+            stderr=-3,
+            limit=16777216,
+        )
+        try:
+            await Session(proc).drive(req, sock, sid)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+            await relay.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Exception as exc:
+        import traceback
+
+        frames = [
+            f.lineno
+            for f in traceback.extract_tb(exc.__traceback__)
+            if f.filename == __file__
+        ]
+        emit(error=type(exc).__name__, lines=frames)
+        sys.exit(1)
