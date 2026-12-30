@@ -7,7 +7,7 @@ import secrets
 import shutil
 import tempfile
 from types import SimpleNamespace
-from vibe_bridge.broker import Bridge
+from vibe_bridge.broker import Bridge, PAGE_LIMIT, SKILL_READER
 from vibe_bridge.context_session import container_session_factory
 from vibe_bridge.mcp_bridge import MCPBridge
 import threading
@@ -30,6 +30,20 @@ def prepare_bridge_tools(tools, *, native_names):
         tool['name']=exposed
         advertised.append(tool)
         names[exposed]=canonical
+    if ('skill_view' in names.values() and SKILL_READER not in native_folded
+            and 'hermes_' + SKILL_READER not in native_folded
+            and SKILL_READER not in {n.lower() for n in (*names, *names.values())}):
+        advertised.append({
+            'name': SKILL_READER,
+            'description': 'Read the latest oversized skill_view receipt in this turn only. '
+                           'Offsets are zero-based characters. No file access.',
+            'inputSchema': {'type': 'object', 'additionalProperties': False,
+                            'required': ['result_id', 'offset', 'limit'],
+                            'properties': {'result_id': {'type': 'string'},
+                                           'offset': {'type': 'integer', 'minimum': 0},
+                                           'limit': {'type': 'integer', 'minimum': 1, 'maximum': PAGE_LIMIT}}},
+        })
+        names[SKILL_READER] = SKILL_READER
     from vibe_bridge.policy import checked_policy
     checked_policy('3.2.9',bridge_tools=list(names),native_names=native_names)
     return advertised,names
