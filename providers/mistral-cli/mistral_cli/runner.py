@@ -8,7 +8,8 @@ from pathlib import Path
 import sys
 from vibe_bridge.fixed_relay import LocalRelay
 from vibe_bridge.policy import checked_policy
-from .protocol import result
+from vibe_bridge.tool_identity import tool_call_identity
+from .protocol import alias, result
 
 ROOT = Path("/tmp")
 HOME = ROOT / "vibe"
@@ -61,6 +62,34 @@ def configure(req):
     )
 
 
+ABORT_MESSAGE = "Return control to Hermes"
+
+
+def validate_dispatch(turn, aborted, calls, dispatches):
+    """The hook and direct socket must attest to the same complete batch."""
+    if turn["status"] != "completed" or turn.get("error") is not None:
+        raise ValueError
+    if not calls:
+        if aborted or dispatches:
+            raise ValueError
+        return
+    if not aborted or turn.get("stopReason") != "limit" or turn.get("budgetStopReason"):
+        raise ValueError
+    expected = {
+        c["id"]: tool_call_identity(
+            "hermes." + alias(c["function"]["name"]), c["function"]["arguments"]
+        )
+        for c in calls
+    }
+    for item in dispatches:
+        if not isinstance(item["input"], dict) or expected.pop(
+            item["toolCallId"], None
+        ) != tool_call_identity(item["name"], item["input"]):
+            raise ValueError
+    if expected:
+        raise ValueError
+
+
 class Socket:
     def __init__(self, req):
         self.req = req
@@ -87,10 +116,10 @@ class Socket:
                     and method == "tools/call"
                     and params["name"] in {"hermes." + key for key in self.req["names"]}
                 ):
-                    self.calls.append(params["name"])
+                    self.calls.append(params)
                 else:
                     self.failed = True
-                reply["error"] = dict(code=-32002, message="Return control to Hermes")
+                reply["error"] = dict(code=-32002, message=ABORT_MESSAGE)
             writer.write((json.dumps(reply) + "\n").encode())
             await writer.drain()
         except Exception:
@@ -127,6 +156,8 @@ class Session:
         if method == "turn/completed":
             self.done = p["turn"]
         elif method == "agentSocket/aborted":
+            if p.get("message") != ABORT_MESSAGE:
+                raise ValueError
             self.aborted = True
         elif method == "history/entryAdded":
             e = p["entry"]
@@ -209,10 +240,7 @@ class Session:
             raise ValueError
         answer = result(req, json.loads((ROOT / "post_llm").read_text()))
         calls = answer["tool_calls"]
-        if self.aborted != bool(sock.calls) or bool(calls) != bool(sock.calls):
-            raise ValueError
-        if not calls and self.done["status"] != "completed":
-            raise ValueError
+        validate_dispatch(self.done, self.aborted, calls, sock.calls)
         text = answer["content"] or ""
         if not text.startswith(self.text):
             raise ValueError

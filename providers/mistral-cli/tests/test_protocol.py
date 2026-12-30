@@ -22,6 +22,9 @@ class Protocol(unittest.TestCase):
         again = request(messages, r["model"], tools, "auto", "low")
         self.assertEqual(again["history"][-1]["content"], "42")
         self.assertEqual(again["history"][-1]["name"], "hermes_lookup")
+        with self.assertRaises(CLIError):
+            result(again, dict(tool_calls=[dict(call, tool_call_id="fresh1234")]))
+        result(again, dict(tool_calls=[dict(call, tool_input={"n": 2})]))
         for calls in ([call, call], [dict(call, tool_name="bash")]):
             with self.assertRaises(CLIError):
                 result(r, dict(tool_calls=calls))

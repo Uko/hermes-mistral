@@ -97,6 +97,41 @@ assert p.create_agent_client(object())._key == 'test-local-only'
                 guard(root, dict(hook_event_name="pre_tool", tool_name="bash"))
             )
 
+    def test_dispatch(self):
+        from mistral_cli.runner import validate_dispatch
+
+        turn = dict(status="completed", stopReason="limit")
+
+        def pair(cid):
+            return (
+                dict(id=cid, function=dict(name="lookup", arguments='{"n": 1}')),
+                dict(toolCallId=cid, name="hermes.hermes_lookup", input={"n": 1}),
+            )
+
+        a, x = pair("a")
+        b, y = pair("b")
+        validate_dispatch(turn, True, [a, b], [y, x])
+        for invalid in (
+            [x],
+            [x, x],
+            [x, y, x],
+            [x, dict(y, input={"n": 2})],
+            [x, dict(y, name="hermes.hermes_write")],
+            [x, dict(y, toolCallId="c")],
+        ):
+            with self.assertRaises(ValueError):
+                validate_dispatch(turn, True, [a, b], invalid)
+        for invalid in (
+            dict(turn, status="failed"),
+            dict(turn, error={"code": "fault"}),
+            dict(turn, stopReason="length"),
+            dict(turn, budgetStopReason="token_limit"),
+        ):
+            with self.assertRaises(ValueError):
+                validate_dispatch(invalid, True, [a], [x])
+        with self.assertRaises(ValueError):
+            validate_dispatch(turn, False, [a], [x])
+
     def test_socket_never_executes(self):
         async def probe():
             sock = Socket(dict(names={"hermes_lookup": "lookup"}, tools=[]))
@@ -120,7 +155,12 @@ assert p.create_agent_client(object())._key == 'test-local-only'
                     await call(
                         "agent/initialize", protocolVersion=2, vibeVersion="3.2.9"
                     )
-                    reply = await call("tools/call", name="hermes.hermes_lookup")
+                    reply = await call(
+                        "tools/call",
+                        name="hermes.hermes_lookup",
+                        toolCallId="abc",
+                        input={},
+                    )
                     self.assertEqual(reply["error"]["code"], -32002)
                     self.assertFalse(sock.failed)
                     await call("sandbox/execute", command="false")

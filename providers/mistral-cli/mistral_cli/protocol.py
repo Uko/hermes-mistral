@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from vibe_bridge.context_handoff import prepare_context
+from vibe_bridge.tool_identity import tool_call_identity
 from . import CLIError
 
 
@@ -57,6 +58,9 @@ def request(messages, model, tools, choice, effort):
             fn = call["function"]
             fn["name"] = alias(fn["name"])
     return dict(
+        recovered=[
+            tool_call_identity(name, args) for _, name, args in ctx.recovered_tool_calls
+        ],
         system=ctx.system,
         history=ctx.history,
         prompt=ctx.current_user,
@@ -68,6 +72,7 @@ def request(messages, model, tools, choice, effort):
 
 
 def result(req, capture):
+    recovered = {tuple(identity) for identity in req["recovered"]}
     calls, ids = [], set()
     for item in capture.get("tool_calls") or []:
         cid = item.get("tool_call_id")
@@ -83,6 +88,8 @@ def result(req, capture):
             or not isinstance(args, dict)
         ):
             raise CLIError("Invalid or undeclared Vibe tool call")
+        if tool_call_identity(name, args) in recovered:
+            raise CLIError("Repeated completed tool operation")
         ids.add(cid)
         calls.append(
             dict(
