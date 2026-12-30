@@ -1,5 +1,6 @@
 """Host-local stock of blank containers. Every claim consumes a slot forever."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -20,26 +21,43 @@ PY = '/python/bin/python3.14'
 LIB = 'PYTHONPATH=/project:/vibe/lib/python3.14/site-packages'
 
 
+@dataclass(frozen=True)
+class Backend:
+    name: str
+    runner: str
+    packages: tuple[str, ...]
+    routes: tuple[str, ...]
+
+
+ACP = Backend('ACP', 'vibe_bridge.container_runner', ('vibe_bridge',),
+              ('inference.sock', 'mcp.sock'))
+CLI = Backend('CLI', 'mistral_cli.runner', ('vibe_bridge', 'mistral_cli'),
+              ('inference.sock',))
+
+
 def docker(*args, timeout=4):
     return subprocess.run(['docker', *args], capture_output=True, timeout=timeout,
                           stdin=subprocess.DEVNULL, text=True, check=True).stdout.strip()
 
 
-def start(root, project, vibe, python, ttl):
+def start(root, project, vibe, python, ttl, backend=ACP):
     slot = Path(tempfile.mkdtemp(dir=root, prefix='idle-'))
     try:
-        shutil.copytree(Path(project)/'vibe_bridge', slot/'code/vibe_bridge',
-                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        for package in backend.packages:
+            shutil.copytree(project[package], slot/'code'/package,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         (slot/'routes').mkdir()
         args = sandbox_args()[2:]
         args.remove('-i')
+        if backend == CLI:
+            args.append('--pull=never')
         for path, target in [(slot/'code','project'), (slot/'routes','sockets'),
                              (vibe,'vibe'), (python,'python')]:
             args += ['--mount', f'type=bind,src={path},dst=/{target},readonly']
-        cid = docker('run', '-d', '--label', 'acp.blank='+root.name, *args, '--env', LIB, '--env', 'HOME=/tmp/home',
+        cid = docker('run', '-d', '--label', backend.name.lower()+'.blank='+root.name, *args, '--env', LIB, '--env', 'HOME=/tmp/home',
                      '--env', 'VIBE_HOME=/tmp/vibe', '--env', 'VIBE_ENABLE_TELEMETRY=false',
                      '--env', 'VIBE_AUTH_MECHANISM=api_key', '--entrypoint', PY, IMAGE,
-                     '-m', 'vibe_bridge.container_runner', 'standby', str(ttl), timeout=25)
+                     '-m', backend.runner, 'standby', str(ttl), timeout=25)
         (slot/'id').write_text(cid)
     except Exception:
         shutil.rmtree(slot, ignore_errors=True)
@@ -55,8 +73,8 @@ def retire(slot, cid):
     shutil.rmtree(slot, ignore_errors=True)
 
 
-def inventory(root):
-    running = set(docker('ps', '-q', '--no-trunc', '--filter', 'label=acp.blank='+root.name).split())
+def inventory(root, backend=ACP):
+    running = set(docker('ps', '-q', '--no-trunc', '--filter', 'label='+backend.name.lower()+'.blank='+root.name).split())
     for slot in sorted(root.glob('idle-*')):
         cid = (slot/'id').read_text() if (slot/'id').is_file() else ''
         if cid not in running:
@@ -65,10 +83,10 @@ def inventory(root):
         yield slot, cid
 
 
-def checkout(root, sockets):
+def checkout(root, sockets, backend=ACP):
     with (root/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for slot, cid in inventory(root):
+        for slot, cid in inventory(root, backend):
             try:
                 docker('exec', cid, '/usr/bin/test', '-S', '/tmp/claim.sock')
             except subprocess.CalledProcessError:
@@ -76,7 +94,7 @@ def checkout(root, sockets):
             active = slot.with_name('used-'+slot.name[5:])
             slot.rename(active)
             try:
-                for name in ('inference.sock', 'mcp.sock'):
+                for name in backend.routes:
                     os.link(Path(sockets)/name, active/'routes'/name)
             except Exception:
                 retire(active, cid)
@@ -84,34 +102,35 @@ def checkout(root, sockets):
             return active, cid
 
 
-def replenish(root, project, vibe, python, size, ttl):
+def replenish(root, project, vibe, python, size, ttl, backend):
     # Recount under the same lock, after model selection. Never make a waiting
     # user compete with a speculative client's imports during initialization.
     def refill():
         try:
             with (root/'lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                for _ in range(size-len(list(inventory(root)))):
-                    start(root, project, vibe, python, ttl)
+                for _ in range(size-len(list(inventory(root, backend)))):
+                    start(root, project, vibe, python, ttl, backend)
         except Exception as exc:
-            LOG.warning('ACP refill failed type=%s', type(exc).__name__)
+            LOG.warning('%s refill failed type=%s', backend.name, type(exc).__name__)
     try:
         threading.Thread(target=refill, daemon=True).start()
     except RuntimeError:
-        LOG.warning('ACP refill unavailable')
+        LOG.warning('%s refill unavailable', backend.name)
 
 
 @contextmanager
-def lease(*, project, vibe, python, sockets, credential, tools, native_names, files, cold):
-    path = os.getenv('MISTRAL_ACP_POOL_DIR')
+def reserve(backend, *, project, vibe, python, sockets, cold):
+    prefix = 'MISTRAL_' + backend.name + '_'
+    path = os.getenv(prefix+'POOL_DIR')
     chosen = None
     refill = None
     mode = 'disabled'
     before = time.monotonic()
     if path:
         try:
-            size = int(os.getenv('MISTRAL_ACP_POOL_SIZE', '1'))
-            ttl = int(os.getenv('MISTRAL_ACP_IDLE_SECONDS', '3600'))
+            size = int(os.getenv(prefix+'POOL_SIZE', '1'))
+            ttl = int(os.getenv(prefix+'IDLE_SECONDS', '3600'))
             if not 0 <= size <= 8 or not 1 <= ttl <= 86400:
                 raise ValueError('pool bounds')
             if size:
@@ -121,29 +140,43 @@ def lease(*, project, vibe, python, sockets, credential, tools, native_names, fi
                 st = root.stat()
                 if st.st_uid != os.getuid() or st.st_mode & 0o077:
                     raise ValueError('pool permissions')
-                key = hashlib.sha256(str((IMAGE, vibe, python, ttl)).encode())
-                for source in sorted((Path(project)/'vibe_bridge').rglob('*.py')):
-                    key.update(str(source.relative_to(project)).encode())
-                    key.update(source.read_bytes())
+                # Use stable source paths: refill can outlive the request directory.
+                sources = {pkg: Path(project[pkg]) if isinstance(project, dict) else Path(project)/pkg
+                           for pkg in backend.packages}
+                key = hashlib.sha256(str((backend, IMAGE, vibe, python, ttl)).encode())
+                for pkg, directory in sources.items():
+                    for source in sorted(directory.rglob('*.py')):
+                        key.update(str(Path(pkg)/source.relative_to(directory)).encode())
+                        key.update(source.read_bytes())
                 root = root/key.hexdigest()
                 root.mkdir(mode=0o700, exist_ok=True)
                 mode = 'cold'
-                refill = partial(replenish, root, project, vibe, python, size, ttl)
-                chosen = checkout(root, sockets)
+                refill = partial(replenish, root, sources, vibe, python, size, ttl, backend)
+                chosen = checkout(root, sockets, backend)
         except BlockingIOError:
             mode = 'busy'
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            LOG.warning('ACP pool unavailable type=%s', type(exc).__name__)
+            LOG.warning('%s pool unavailable type=%s', backend.name, type(exc).__name__)
             mode = 'unavailable'
     stats = {'pool':mode, 'checkout_ms':round((time.monotonic()-before)*1000)}
     if chosen is None:
-        yield cold, None, stats, refill
+        yield cold, stats, refill
         return
     slot, cid = chosen
     try:
         stats['pool'] = 'warm'
-        frame = dict(key=Path(credential).read_text().strip(), tools=list(tools), native=sorted(native_names),
-                     system=Path(files.system_path).read_text(), history=json.loads(Path(files.history_path).read_text()))
-        yield ['docker','exec','-i',cid,PY,'-m','vibe_bridge.standby','attach'], frame, stats, refill
+        yield ['docker','exec','-i',cid,PY,'-m','vibe_bridge.standby','attach'], stats, refill
     finally:
         retire(slot, cid)
+
+
+@contextmanager
+def lease(*, project, vibe, python, sockets, credential, tools, native_names, files, cold):
+    """ACP framing stays separate from checkout and the CLI wire format."""
+    with reserve(ACP, project=project, vibe=vibe, python=python, sockets=sockets,
+                 cold=cold) as (command, stats, refill):
+        frame = None
+        if stats['pool'] == 'warm':
+            frame = dict(key=Path(credential).read_text().strip(), tools=list(tools), native=sorted(native_names),
+                         system=Path(files.system_path).read_text(), history=json.loads(Path(files.history_path).read_text()))
+        yield command, frame, stats, refill

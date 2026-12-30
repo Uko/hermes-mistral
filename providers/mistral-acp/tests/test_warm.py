@@ -58,6 +58,31 @@ class Timings(unittest.TestCase):
         self.assertEqual(client.timings['idle_ms'], 403)
         self.assertNotIn('payload', client.timings)
 
+    def test_pool_separation(self):
+        from vibe_bridge.warm_pool import reserve, ACP, CLI
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                'MISTRAL_ACP_POOL_DIR':tmp, 'MISTRAL_CLI_POOL_DIR':tmp}), \
+                patch('vibe_bridge.warm_pool.checkout', return_value=None) as checkout:
+            root = Path(tmp)
+            for package in ('vibe_bridge', 'mistral_cli'):
+                (root/package).mkdir()
+                (root/package/'runner.py').touch()
+            def key(kind):
+                with reserve(kind, project=root, vibe='/vibe', python='/python', sockets=root,
+                             cold=['cold']) as (args, stats, refill):
+                    self.assertEqual((args, stats['pool']), (['cold'], 'cold'))
+                    return checkout.call_args.args[0]
+            acp, cli = key(ACP), key(CLI)
+            self.assertNotEqual(acp, cli)
+            (root/'mistral_cli/runner.py').write_text('# update')
+            self.assertNotEqual(key(CLI), cli)
+            self.assertEqual(key(ACP), acp)
+            os.environ['MISTRAL_CLI_POOL_SIZE'] = '0'
+            with reserve(CLI, project=root, vibe='/vibe', python='/python', sockets=root,
+                         cold=['cold']) as (_, stats, refill):
+                self.assertEqual(stats['pool'], 'disabled')
+                self.assertIsNone(refill)
+
     def test_phases(self):
         rows = [{'role':'system','content':'identity'}, {'role':'user','content':'x'}]
         peer = str(Path(__file__).with_name('fake_acp.py'))

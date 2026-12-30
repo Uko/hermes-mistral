@@ -62,6 +62,11 @@ bridge sources, runtime paths or idle timeouts create separate pools. Existing
 spares expire on their original deadline when settings change. The size limits
 idle and starting spares, not simultaneous active requests.
 
+The pool manager can also serve a programmatic app-server via a separate
+adapter. The backend, source packages and runtime form part of the slot key.
+ACP and CLI therefore never claim each other's containers, even with the same
+private root. ACP needs no CLI installation and only reads `MISTRAL_ACP_*`.
+
 A miss uses the usual cold container. After successful model selection the
 bridge replenishes in the background under a host file lock. No daemon or
 periodic replenishment: after the idle deadline the next request starts cold.
