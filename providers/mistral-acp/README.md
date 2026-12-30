@@ -42,6 +42,45 @@ python = "/absolute/path/to/python-3.14.5"
 
 Configure `MISTRAL_VIBE_API_KEY` privately for the target Hermes profile. The provider can also resolve a credential from the `mistral-api` pool. Never put credentials in this repository or in the TOML file. Reload Hermes and select `mistral-acp` explicitly. Model discovery is separate from inference and billing.
 
+## Optional single-use standby pool (Linux, local Docker)
+
+By default the connector runs cold. To share **one blank client**, configure
+these environment variables identically in the participating gateway processes:
+
+```sh
+MISTRAL_ACP_POOL_DIR=/absolute/private/host/path
+MISTRAL_ACP_POOL_SIZE=1
+MISTRAL_ACP_IDLE_SECONDS=3600
+```
+
+Create an empty, host-only, mode 0700 directory owned by the trusted gateway
+user on the same filesystem as the turn sockets. Never mount it in an agent
+workspace. Use immutable runtime paths and the same Docker daemon and UID.
+The directory enables the pool; size defaults to 1 (0 disables, maximum 8),
+idle timeout defaults to one hour (1–86400 seconds). Different pool directories,
+bridge sources, runtime paths or idle timeouts create separate pools. Existing
+spares expire on their original deadline when settings change. The size limits
+idle and starting spares, not simultaneous active requests.
+
+A miss uses the usual cold container. After successful model selection the
+bridge replenishes in the background under a host file lock. No daemon or
+periodic replenishment: after the idle deadline the next request starts cold.
+A standby imports stock Vibe but does not start ACP or load profile data.
+Checkout consumes it exclusively. Only then are the two turn-specific socket
+links installed and the credential, tools, system prompt and history sent over
+private stdin. The container is discarded, never reset or returned. Requests
+that encounter a busy lock, unavailable pool or unfinished spare start cold;
+a failure after handoff is not silently replayed. Idle containers self-expire;
+stale slot metadata is cleaned on subsequent access to that pool. Use ordinary
+disk for the private directory, not a RAM disk.
+
+The INFO session exit record includes the transport PID, pool outcome, checkout,
+staging, history import, ACP initialize, session load, agent/model selection,
+setup, prompt, first token, cleanup and total transport lifetime when available.
+Warm sessions additionally report preload and idle time. Times are milliseconds;
+phases overlap (checkout is part of staging, import includes runner startup).
+`failed_phase` identifies a failed setup step without logging its payload.
+
 ## ACP turn behavior
 
 - At the iteration limit the bridge recognizes Hermes's exact final user nudge (`session_rules.turns.MAX_ITERATIONS_SUMMARY_REQUEST`), not a phrase anywhere in history. Relay metadata is not required. This signal can only restrict tools: pasting the same instruction verbatim also requests a text-only response. A parked call needs a matching recorded result and a valid handoff. The bridge closes the old loop without resuming it, imports the supplied history into a fresh session on the same model with no Hermes tools and the native deny-all policy, and retains the original turn deadline. Recheck the nudge and message shape on Hermes upgrades.

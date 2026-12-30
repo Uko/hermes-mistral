@@ -56,7 +56,22 @@ async def bootstrap_history(path, *, cwd, save_dir):
     return await import_history(rows,source_session_id=secrets.token_urlsafe(24),cwd=cwd,save_dir=save_dir)
 
 
+async def spawn(credential):
+    env = {'HOME':'/tmp/home', 'VIBE_HOME':'/tmp/vibe', 'TMPDIR':'/tmp',
+           'PATH':'/usr/bin:/bin', 'PYTHONPATH':'/project:/vibe/lib/python3.14/site-packages',
+           'VIBE_AUTH_MECHANISM':'api_key', 'VIBE_ENABLE_TELEMETRY':'false',
+           'MISTRAL_API_KEY':credential, 'NO_PROXY':'*'}
+    module = 'vibe.acp.entrypoint'
+    if credential is None:
+        del env['MISTRAL_API_KEY']
+        module = 'vibe_bridge.standby'
+    return await asyncio.create_subprocess_exec(sys.executable, '-m', module, *(['client'] if credential is None else []),
+        cwd='/tmp/work', env=env, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+
+
 async def run():
+    warm = len(sys.argv) == 3 and sys.argv[1] == 'standby'
     if importlib.metadata.version('mistral-vibe') != '3.2.9':
         raise RuntimeError('Vibe version not reviewed')
     tools = json.loads(os.environ.get('VIBE_BRIDGE_TOOLS', '[]'))
@@ -64,17 +79,50 @@ async def run():
     os.umask(0o077)
     for path in ('/tmp/home', '/tmp/vibe', '/tmp/work'):
         Path(path).mkdir(mode=0o700, exist_ok=True)
-    system_prompt_file = Path('/system-prompt')
+    if warm:
+        from vibe_bridge.standby import receive
+        import signal
+        import time
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
+        signal.alarm(90)
+        started = time.monotonic()
+        child = await spawn(None)
+        if await child.stdout.readline() != b'ready\n':
+            raise RuntimeError('preload failed')
+        from vibe.core.config.models import SessionLoggingConfig
+        from vibe_bridge.vibe_import import import_history
+        signal.alarm(0)
+        ready = time.monotonic()
+        control = receive(int(sys.argv[2]))
+        claimed = time.monotonic()
+        signal.alarm(90)
+        frame = json.loads(sys.stdin.buffer.readline())
+        tools, native_names = frame['tools'], frame['native']
+        credential = frame['key']
+        system_prompt_file = Path('/tmp/system-prompt')
+        system_prompt_file.write_text(frame['system'], encoding='utf-8')
+    else:
+        system_prompt_file = Path('/system-prompt')
     prepare_vibe_home('/tmp/vibe', tools, native_names=native_names,system_prompt_file=system_prompt_file if system_prompt_file.is_file() else None)
     history_file=Path('/history')
-    if history_file.is_file():
+    if warm or history_file.is_file():
         if not system_prompt_file.is_file():
             raise RuntimeError('history requires system prompt')
         from vibe.core.config.models import SessionLoggingConfig
-        imported_sid=await bootstrap_history(history_file,cwd='/tmp/work',save_dir=SessionLoggingConfig().save_dir)
+        if warm:
+            import secrets
+            imported_sid = await import_history(frame['history'], source_session_id=secrets.token_urlsafe(24),
+                                                cwd='/tmp/work', save_dir=SessionLoggingConfig().save_dir)
+            del frame
+            signal.alarm(0)
+        else:
+            imported_sid=await bootstrap_history(history_file,cwd='/tmp/work',save_dir=SessionLoggingConfig().save_dir)
         message={'jsonrpc':'2.0','method':'hermes/context_imported','params':{'sessionId':imported_sid}}
+        if warm:
+            message['params'].update(preload_ms=round((ready-started)*1000), idle_ms=round((claimed-ready)*1000))
         os.write(sys.stdout.fileno(),(json.dumps(message)+'\n').encode())
-    credential = Path('/credential').read_text().strip()
+    if not warm:
+        credential = Path('/credential').read_text().strip()
     if not credential:
         raise RuntimeError('empty inference credential')
     inference = LocalRelay(Path('/sockets/inference.sock'), port=443)
@@ -82,13 +130,11 @@ async def run():
     await inference.start()
     try:
         await mcp.start()
-        env = {'HOME':'/tmp/home', 'VIBE_HOME':'/tmp/vibe', 'TMPDIR':'/tmp',
-               'PATH':'/usr/bin:/bin', 'PYTHONPATH':'/project:/vibe/lib/python3.14/site-packages',
-               'VIBE_AUTH_MECHANISM':'api_key', 'VIBE_ENABLE_TELEMETRY':'false',
-               'MISTRAL_API_KEY':credential, 'NO_PROXY':'*'}
-        child = await asyncio.create_subprocess_exec(sys.executable, '-m', 'vibe.acp.entrypoint',
-            cwd='/tmp/work', env=env, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        if warm:
+            child.stdin.write((json.dumps(credential)+'\n').encode())
+            await child.stdin.drain()
+        else:
+            child = await spawn(credential)
         reader = asyncio.StreamReader()
         protocol = asyncio.StreamReaderProtocol(reader)
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: protocol, sys.stdin.buffer)
@@ -132,6 +178,9 @@ async def run():
                     await asyncio.wait_for(child.wait(), 3)
                 if child.returncode is None:
                     child.kill(); await child.wait()
+        if warm:
+            control.sendall(b'0' if child.returncode == 0 else b'1')
+            control.close()
         return child.returncode
     finally:
         await mcp.close()

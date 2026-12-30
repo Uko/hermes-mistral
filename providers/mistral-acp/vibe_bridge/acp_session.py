@@ -76,7 +76,7 @@ class ACPSession:
         self._prompt_times = {}
         self._closed = False
         # Allow the Docker runner its full six-second EOF grace and TERM window.
-        self._exit_grace = 9 if command[:2] == ['docker', 'run'] else 5
+        self._exit_grace = 9 if command[:2] in (['docker', 'run'], ['docker', 'exec']) else 5
         self._proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True, bufsize=1, errors='replace')
         self._ids = itertools.count(1)
@@ -155,6 +155,10 @@ class ACPSession:
             elif msg.get('method') == 'hermes/context_imported':
                 sid = msg.get('params', {}).get('sessionId')
                 if isinstance(sid,str) and sid:
+                    for key in ('preload_ms', 'idle_ms'):
+                        value = msg['params'].get(key)
+                        if type(value) is int and 0 <= value <= 86400000:
+                            self.timings[key] = value
                     with contextlib.suppress(queue.Full):
                         self._imported.put_nowait(sid)
             elif msg.get('method') == 'session/update':
@@ -695,7 +699,8 @@ class ACPSession:
             self._proc.stderr.close()
         self.timings.setdefault('setup_ms', round((closing-self._spawned)*1000))
         self.timings['cleanup_ms'] = round((time.monotonic()-closing)*1000)
-        logging.getLogger(__name__).info('ACP session exit=%s timings=%s', self._proc.returncode, self.timings)
+        self.timings['total_ms'] = round((time.monotonic()-self._spawned)*1000)
+        logging.getLogger(__name__).info('ACP session exit=%s timings=%s pid=%s', self._proc.returncode, self.timings, self._proc.pid)
 
     def __enter__(self):
         return self
