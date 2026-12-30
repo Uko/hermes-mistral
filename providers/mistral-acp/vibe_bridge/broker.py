@@ -1,6 +1,7 @@
 """In-process structured call broker. Not a transport or a security sandbox."""
 from dataclasses import dataclass, field
 import copy
+import json
 import logging
 import queue
 import secrets
@@ -41,11 +42,18 @@ class _Pending:
     fallback_only: bool = False
 
 
+SKILL_READER = 'acp_read_skill_result'
+PAGE_LIMIT = 8192
+
+
 class Bridge:
     def __init__(self, allowed_tools, *, native_names=(), advertised=()):
         from vibe_bridge.tool_identity import catalogue
         self._failed_tool = None
         self._allowed = frozenset(allowed_tools)
+        self._page_skills = ('skill_view' in self._allowed and SKILL_READER in advertised
+                             and SKILL_READER not in self._allowed)
+        self._skill_result = None
         self._known_tools = catalogue(native_names, advertised or self._allowed) | self._allowed
         self._lock = threading.Lock()
         self._queue = queue.Queue()
@@ -59,7 +67,8 @@ class Bridge:
         self._detached = None
 
     def call(self, name, arguments, *, timeout, session=None, request_id=None):
-        if name not in self._allowed or not isinstance(arguments, dict) or timeout <= 0:
+        local_read = self._page_skills and name == SKILL_READER
+        if (not local_read and name not in self._allowed) or not isinstance(arguments, dict) or timeout <= 0:
             raise BridgeError('tool not allowed or invalid arguments')
         if session is not None and (not isinstance(session, str) or type(request_id) not in (str, int)):
             raise BridgeError('invalid request identity')
@@ -77,6 +86,8 @@ class Bridge:
                 raise BridgeError('tool call cancelled')
             if key is not None and key in self._requests:
                 raise BridgeError('duplicate request id')
+            if local_read:
+                return self._read_skill_locked(session, arguments)
             if key is not None:
                 self._requests[key] = item.call.id
             self._pending[item.call.id] = item
@@ -95,11 +106,40 @@ class Bridge:
                         raise BridgeError('tool call timed out')
             if item.error:
                 raise BridgeError(item.error)
-            return item.result
+            value = item.result
+            # Hermes intentionally exempts skill_view from both result budgets.
+            # Keep one reference to the already delivered text, never a file path.
+            if (self._page_skills and name == 'skill_view' and session and isinstance(value, str)
+                    and len(value) >= 1024 * 1024
+                    and (len(value) >= 8 * 1024 * 1024
+                         or len(json.dumps(value, ensure_ascii=False).encode()) >= 8 * 1024 * 1024)):
+                with self._lock:
+                    if self._closed or self._interrupted:
+                        raise BridgeError('bridge closed')
+                    result_id = secrets.token_hex(16)
+                    self._skill_result = (result_id, value)
+                return {'result_id': result_id, 'characters': len(value), 'reader': SKILL_READER,
+                        'instructions': 'Skill loaded. Read by zero-based character offset, '
+                                        'up to 8192 characters per page. Do not repeat skill_view.',
+                        'preview': value[:512]}
+            return value
         finally:
             with self._lock:
                 if key is not None and self._requests.get(key) == item.call.id:
                     del self._requests[key]
+
+    def _read_skill_locked(self, session, args):
+        if (self._interrupted or self._skill_result is None
+                or set(args) != {'result_id', 'offset', 'limit'}):
+            raise BridgeError('invalid page')
+        # MCP sessions rotate. The authenticated server and broker are turn-local.
+        result_id, value = self._skill_result
+        start, count = args['offset'], args['limit']
+        if (not session or args['result_id'] != result_id
+                or type(start) is not int or not 0 <= start < len(value)
+                or type(count) is not int or not 1 <= count <= PAGE_LIMIT):
+            raise BridgeError('invalid page')
+        return {'text': value[start:start + count], 'offset': start, 'characters': len(value)}
 
     def reject_unregistered(self, name):
         from vibe_bridge.tool_identity import tool_label
@@ -119,6 +159,7 @@ class Bridge:
         with self._lock:
             if self._closed or self._pending or self._interrupted:
                 return False
+            self._skill_result = None
             self._closed = True
             return True
 
@@ -279,6 +320,7 @@ class Bridge:
             return True
 
     def _close_locked(self):
+        self._skill_result = None
         self._closed = True
         if self._detached is not None:
             self._detached.done.set()

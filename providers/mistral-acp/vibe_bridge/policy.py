@@ -1,6 +1,6 @@
 """Experimental configuration, not an authority boundary.
 
-Stock Vibe 3.2.7 does not expose the harness programmatic-tool-calling switch
+Stock Vibe 3.2.9 does not expose the harness programmatic-tool-calling switch
 through this ACP path. Until a separate boundary is proven, refuse execution.
 """
 
@@ -8,12 +8,15 @@ through this ACP path. Until a separate boundary is proven, refuse execution.
 import re
 
 
+MINIMAL_HARNESS_PROMPT = True
+
+
 class UnsupportedVibe(RuntimeError):
     pass
 
 
 def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execution: bool = False) -> dict:
-    if version != '3.2.7':
+    if version != '3.2.9':
         raise UnsupportedVibe('Vibe version not reviewed')
     if for_execution:
         raise UnsupportedVibe('native execution boundary is unverified')
@@ -36,4 +39,8 @@ def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execut
         'enable_subagents': False,
         'enable_background_processes': False,
         'enable_connectors': False,
+        # Keep session creation and the imported plugin lock on the same
+        # reviewed defaults, independent of upstream experiment rollouts.
+        'experimental_target_runtime': False,
+        'experimental_minimal_harness_prompt': MINIMAL_HARNESS_PROMPT,
     }

@@ -57,7 +57,7 @@ async def bootstrap_history(path, *, cwd, save_dir):
 
 
 async def run():
-    if importlib.metadata.version('mistral-vibe') != '3.2.7':
+    if importlib.metadata.version('mistral-vibe') != '3.2.9':
         raise RuntimeError('Vibe version not reviewed')
     tools = json.loads(os.environ.get('VIBE_BRIDGE_TOOLS', '[]'))
     native_names = json.loads(os.environ.get('VIBE_BRIDGE_NATIVE_TOOLS', '[]'))

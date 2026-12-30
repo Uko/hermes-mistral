@@ -10,7 +10,7 @@ from vibe_bridge.launcher import IMAGE
 
 def _catalog_inside_container():
     from importlib.metadata import version
-    if version('mistral-vibe') != '3.2.7':
+    if version('mistral-vibe') != '3.2.9':
         raise RuntimeError('Vibe version not reviewed')
     from vibe.core.tools.manager import _tool_classes_of, _BUILTIN_PACKAGE
     from vibe.core.paths import DEFAULT_TOOL_DIR

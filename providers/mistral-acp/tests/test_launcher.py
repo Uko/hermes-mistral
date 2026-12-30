@@ -27,6 +27,8 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('enable_subagents = false', text)
         self.assertIn('enable_background_processes = false', text)
         self.assertIn('enable_connectors = false', text)
+        self.assertIn('experimental_target_runtime = false', text)
+        self.assertIn('experimental_minimal_harness_prompt = true', text)
         self.assertNotIn('disabled_tools = ["*"]', text)
 
     def test_docker_isolated_and_no_secrets_in_arguments(self):

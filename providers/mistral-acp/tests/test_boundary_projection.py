@@ -426,8 +426,9 @@ class BoundaryImportTests(unittest.IsolatedAsyncioTestCase):
             try:
                 stored = host._store(sid).load()
                 lock = stored.runtime_state.plugin_lock
-                self.assertEqual([entry.name for entry in lock.plugins], ['vibe'])
-                self.assertTrue(lock.snapshot_digest)
+                # The minimal 3.2.9 session loads no packaged plugins.
+                self.assertEqual([entry.name for entry in lock.plugins], [])
+                self.assertIsNone(lock.snapshot_digest)
                 persisted = checkpoint_messages(stored.checkpoint)
             finally:
                 await host.shutdown()

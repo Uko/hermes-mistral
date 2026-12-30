@@ -42,7 +42,7 @@ def normalize_tools(tools):
             raise ValueError('unsupported function schema')
         normalized.append({'name':name,'description':description,'inputSchema':copy.deepcopy(parameters)})
     try:
-        checked_policy('3.2.7',bridge_tools=[entry['name'] for entry in normalized])
+        checked_policy('3.2.9',bridge_tools=[entry['name'] for entry in normalized])
     except UnsupportedVibe as exc:
         raise ValueError('invalid or ambiguous Hermes tool names') from exc
     return normalized
