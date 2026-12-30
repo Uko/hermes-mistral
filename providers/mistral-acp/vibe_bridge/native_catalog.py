@@ -1,11 +1,11 @@
 """Discover the pinned Vibe runtime's names without exposing host tools or secrets."""
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
 from vibe_bridge.launcher import IMAGE
+from vibe_bridge.policy import valid_native_name
 
 
 def _catalog_inside_container():
@@ -25,8 +25,9 @@ def _catalog_inside_container():
     if not classes:
         raise RuntimeError('Vibe native catalog is empty')
     names={cls.get_name() for cls in classes}
+    names.update(RUNTIME_BUILTIN_TOOL_NAMES)
     names.update(name.rsplit('.',1)[-1] for name in RUNTIME_BUILTIN_TOOL_NAMES)
-    if not all(isinstance(name,str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',name) for name in names):
+    if not all(valid_native_name(name) for name in names):
         raise RuntimeError('unsupported Vibe native tool name')
     print(json.dumps(sorted(names)))
 
@@ -49,7 +50,7 @@ def discover_native_tools(*, project, vibe, python):
         names=json.loads(result.stdout)
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         raise RuntimeError('Vibe native tool discovery failed') from exc
-    if not isinstance(names,list) or not names or any(not isinstance(n,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',n) for n in names):
+    if not isinstance(names,list) or not names or any(not valid_native_name(n) for n in names):
         raise RuntimeError('invalid Vibe native tool catalog')
     return frozenset(names)
 
