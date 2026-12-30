@@ -22,9 +22,11 @@ def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execut
         raise UnsupportedVibe('invalid bridge tool name')
     if len({name.lower() for name in names}) != len(names):
         raise UnsupportedVibe('ambiguous bridge tool names')
+    # Qualified identities are for ACP attribution. Keep the flat Vibe denylist.
     native = list(native_names)
-    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',name) for name in native):
+    if any(not valid_native_name(name) or name.rsplit('.', 1)[-1] not in native for name in native):
         raise UnsupportedVibe('invalid native tool name')
+    native = [name for name in native if '.' not in name]
     enabled = ['hermes_' + name for name in names]
     if {name.lower() for name in native} & {name.lower() for name in enabled}:
         raise UnsupportedVibe('native denylist conflicts with bridge tool')
@@ -37,3 +39,8 @@ def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execut
         'enable_background_processes': False,
         'enable_connectors': False,
     }
+
+
+def valid_native_name(name):
+    return (isinstance(name, str) and len(name) <= 80
+            and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*', name) is not None)

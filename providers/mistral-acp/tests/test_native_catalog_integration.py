@@ -12,7 +12,7 @@ class NativeCatalogIntegration(unittest.TestCase):
         names=discover_native_tools(project=str(Path(__file__).resolve().parent.parent), vibe=str(root/'runtime/vibe-3.2.7'), python=str(root/'runtime/python-3.14.5'))
         self.assertIn('read_file',names)
         self.assertIn('bash',names)
-        self.assertTrue(names)
+        self.assertTrue({'self.sleep', 'sleep', 'self.wait', 'wait', 'file_system.read_file'} <= names)
         from vibe_bridge.provider_services import prepare_bridge_tools
         offered=[{'name':'read_file','inputSchema':{'type':'object'}},
                  {'name':'web_search','inputSchema':{'type':'object'}},

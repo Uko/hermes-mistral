@@ -19,7 +19,7 @@ _level = os.environ.get('MISTRAL_ACP_LOG_LEVEL', '').strip().upper()
 if _level in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
     _LOG.setLevel(_level)
 
-_SAFE_STATES = ('denied', 'bridge', 'checkpoint', 'discovery', 'preflight_refused', 'not_started', 'read_failed', 'bare_failed', 'denial_echo')
+_SAFE_STATES = ('slept', 'denied', 'bridge', 'checkpoint', 'discovery', 'preflight_refused', 'not_started', 'read_failed', 'bare_failed', 'denial_echo')
 _READS = {'skill_pending': ('skill', 'skill'), 'file_pending': ('read_file', 'file_read')}
 
 
@@ -87,6 +87,7 @@ class ACPSession:
         self._write_lock = threading.Lock()
         self._turn_text = {}
         self._turn_tools = {}
+        self._sleeps = {}
         self._tool_details = {}
         self._usage_latest = {}
         self._turn_usage = {}
@@ -188,7 +189,7 @@ class ACPSession:
                             if not isinstance(cid, str) or not cid:
                                 cid = None
                             before = calls.get(cid)
-                            self._record_tool_update(calls, update)
+                            self._record_effect(calls, update, self._sleeps[sid])
                             self._check_registration(sid, cid, update, calls)
                             self._describe_update(self._tool_details[sid], cid, before, calls[cid], update)
                             status = update.get('status')
@@ -240,7 +241,7 @@ class ACPSession:
             reason = 'orphan_update'
         elif after == 'executed':
             reason = 'executed'
-        elif after == 'native' or after in _READS:
+        elif after in ('native', 'sleep_pending') or after in _READS:
             reason = 'unfinished'
         elif before in ('bridge', 'discovery', 'checkpoint'):
             reason = 'identity_conflict'
@@ -259,7 +260,7 @@ class ACPSession:
         examples = []
         denials = sum(detail[3] for detail in self._tool_details[sid].values())
         for cid, state in calls.items():
-            if state in _READS:
+            if state in _READS or state == 'sleep_pending':
                 state = 'native'
             if state in counts:
                 counts[state] += 1
@@ -286,9 +287,45 @@ class ACPSession:
                 names.setdefault(cid, label)
         else:
             label = names.get(cid)
+        if label and update.get('status') == 'completed':
+            _LOG.warning('ACP unregistered completion tool=%s', label)
         if label and update.get('status') == 'failed':
             self._failed_tool.setdefault(sid, label)
             calls[cid] = 'unknown'
+
+    def _record_effect(self, calls, update, sleeps):
+        cid = update.get('toolCallId')
+        if not isinstance(cid, str) or not cid:
+            return self._record_tool_update(calls, update)
+        meta = update.get('_meta')
+        name = meta.get('tool_name') if isinstance(meta, dict) else None
+        # Only the stock qualified pause has a bounded, side-effect-free receipt.
+        # Match the same prompt and call; neither the title nor elapsed time is evidence.
+        pause = (name == 'self.sleep' and name in self._native_names
+                 and meta == {'tool_name': 'self.sleep', 'effect_kind': 'tool'})
+        if calls.get(cid) in ('sleep_pending', 'slept'):
+            expected = sleeps.pop(cid, None)
+            out = update.get('rawOutput')
+            result = out.get('structured_content') if isinstance(out, dict) else None
+            seconds = result.get('seconds') if isinstance(result, dict) else None
+            if (pause and expected is not None and type(seconds) in (int, float)
+                    and seconds == expected and update['sessionUpdate'] == 'tool_call_update'
+                    and update.get('status') == 'completed' and 'rawInput' not in update
+                    and out == {'type': 'success', 'content': [], 'structured_content': {'seconds': expected}}):
+                calls[cid] = 'slept'
+            else:
+                calls[cid] = 'unknown'
+            return
+        if cid not in calls and update['sessionUpdate'] == 'tool_call':
+            if pause and update.get('status') == 'in_progress':
+                args = update.get('rawInput')
+                seconds = args.get('seconds') if isinstance(args, dict) else None
+                if (type(seconds) in (int, float) and 0 < seconds <= 30
+                        and len(args) == 1 and 'rawOutput' not in update):
+                    sleeps[cid] = seconds
+                    calls[cid] = 'sleep_pending'
+                    return
+        self._record_tool_update(calls, update)
 
     def _record_tool_update(self, calls, update):
         # Vibe 3.2.7's effect projection puts its routed name in _meta.
@@ -362,7 +399,7 @@ class ACPSession:
             elif (state == 'native' and update['sessionUpdate'] == 'tool_call'
                   and isinstance(name, str) and name in self._native_names
                   and 'checkpoint_kind' not in meta and isinstance(error, dict)
-                  and name not in self._bridge_names
+                  and '.' not in name and name not in self._bridge_names
                   and 'code' not in output and code in ('invalid_tool_call', 'capability_unavailable')):
                 # Stock harness refused the initial request, not an execution update.
                 calls[cid] = 'preflight_refused'
@@ -501,6 +538,7 @@ class ACPSession:
             self._turn_text[sid] = chunks
             self._prompt_times[sid] = {'start': time.monotonic()}
             self._turn_tools[sid] = {}
+            self._sleeps[sid] = {}
             self._unregistered[sid] = {}
             self._failed_tool.pop(sid, None)
             self._tool_details[sid] = {}
@@ -587,6 +625,7 @@ class ACPSession:
                                     ttft_ms=round((times['first']-start)*1000) if 'first' in times else None)
                 self._turn_text.pop(sid, None)
                 calls = self._turn_tools.pop(sid)
+                self._sleeps.pop(sid)
                 self._unregistered.pop(sid)
                 details = self._tool_details.pop(sid)
                 trace = self._traces.pop(sid)
