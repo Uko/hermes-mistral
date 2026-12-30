@@ -219,6 +219,7 @@ class Session:
         if (
             not sock.ready
             or sock.failed
+            or config.get("active_model") != req["model"]
             or (
                 req["thinking"]
                 and config["models"][req["model"]]["thinking"] != req["thinking"]
@@ -263,6 +264,13 @@ class Session:
         )
 
 
+def take_credential(req, warm):
+    raw = req.pop("credential") if warm else Path("/credential").read_text()
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Missing Vibe credential")
+    return raw.strip()
+
+
 async def main():
     os.umask(0o077)
     if importlib.metadata.version("mistral-vibe") != VERSION:
@@ -276,6 +284,9 @@ async def main():
     if warm:
         from vibe_bridge.standby import receive
 
+        # PID 1 ignores the default SIGALRM action. Like ACP, exit even when
+        # the event loop is blocked waiting for a child or credential frame.
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
         signal.alarm(90)
         started = time.monotonic()
         proc = await asyncio.create_subprocess_exec(
@@ -309,11 +320,7 @@ async def main():
             idle_ms=round((time.monotonic() - ready) * 1000),
         )
     req = json.load(sys.stdin)
-    credential = (
-        req.pop("credential") if warm else Path("/credential").read_text().strip()
-    )
-    if not credential:
-        raise ValueError
+    credential = take_credential(req, warm)
     configure(req)
     sid = None
     if req["history"]:
