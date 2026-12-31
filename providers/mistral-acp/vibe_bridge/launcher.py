@@ -17,6 +17,15 @@ def config_toml(tools, *, system_prompt=False, native_names=()):
     return ''.join(f'{key} = {toml(value)}\n' for key, value in policy.items())
 
 
+def sandbox_args():
+    args = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only',
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--user', '1000:1000', '--pids-limit', '64',
+            '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m',
+            '--add-host', 'api.mistral.ai:127.0.0.1']
+    return args
+
+
 def docker_argv(*, project, vibe, python, sockets, credential, tools=(), native_names=(), system_prompt_file=None, history_file=None):
     if history_file and not system_prompt_file:
         raise ValueError('history requires system prompt')
@@ -26,11 +35,7 @@ def docker_argv(*, project, vibe, python, sockets, credential, tools=(), native_
     # Validate tool names before constructing a child.
     native_names=sorted(native_names)
     config_toml(tools,native_names=native_names)
-    args = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only',
-            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--user', '1000:1000', '--pids-limit', '64',
-            '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m',
-            '--add-host', 'api.mistral.ai:127.0.0.1']
+    args = sandbox_args()
     destinations = ['/project', '/vibe', '/python', '/sockets', '/credential'] + (['/system-prompt'] if system_prompt_file else []) + (['/history'] if history_file else [])
     for src, dst in zip(paths, destinations):
         args += ['--mount', f'type=bind,src={src},dst={dst},readonly']
