@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from vibe_bridge.context_handoff import prepare_context
+from vibe_bridge.context_handoff import prepare_context, image_content_blocks
 from vibe_bridge.tool_identity import tool_call_identity
 from . import CLIError
 
@@ -31,10 +31,31 @@ def request(messages, model, tools, choice, effort):
             *messages,
         ]
     ctx = prepare_context(messages)
-    if not isinstance(ctx.current_user, str) or re.match(
-        r"\s*(/|\$[a-zA-Z_])", ctx.current_user
-    ):
-        raise CLIError("Expected text, not a command, skill or attachment")
+    blocks = image_content_blocks(ctx.current_user)
+    text = "".join(b["text"] for b in blocks if b["type"] == "text")
+    if re.match(r"\s*(/|\$[a-zA-Z_])", text):
+        raise CLIError("Expected a prompt, not a command or skill")
+    images = any(b["type"] == "image" for b in blocks) or any(
+        b["type"] == "image"
+        for row in ctx.history
+        if isinstance(row.get("content"), list)
+        for b in image_content_blocks(row["content"])
+    )
+    if images and model != "mistral-5-0-flash":
+        raise CLIError("Image support is not verified for the selected model")
+    prompt = [
+        b
+        if b["type"] == "text"
+        else dict(
+            type="image",
+            attachment=dict(
+                source=dict(kind="inline", data=b["data"]),
+                alias="image",
+                mimeType=b["mimeType"],
+            ),
+        )
+        for b in blocks
+    ]
     names, specs = {}, []
     for tool in [] if choice == "none" else tools or []:
         fn = tool["function"]
@@ -63,7 +84,8 @@ def request(messages, model, tools, choice, effort):
         ],
         system=ctx.system,
         history=ctx.history,
-        prompt=ctx.current_user,
+        prompt=prompt,
+        images=images,
         names=names,
         tools=specs,
         model=model,

@@ -39,6 +39,8 @@ def configure(req):
         active_model=req["model"],
     )
     model = dict(name=req["model"], alias=req["model"], provider="mistral")
+    if req.get("images"):
+        model["supports_images"] = True
     if req["thinking"]:
         model["thinking"] = req["thinking"]
 
@@ -70,13 +72,13 @@ ABORT_MESSAGE = "Return control to Hermes"
 def validate_dispatch(turn, aborted, calls, dispatches):
     """The hook and direct socket must attest to the same complete batch."""
     if turn["status"] != "completed" or turn.get("error") is not None:
-        raise ValueError
+        raise Rejected("turn_failed")
     if not calls:
         if aborted or dispatches:
-            raise ValueError
+            raise Rejected("extra_dispatch")
         return
     if not aborted or turn.get("stopReason") != "limit" or turn.get("budgetStopReason"):
-        raise ValueError
+        raise Rejected("bad_handoff")
     expected = {
         c["id"]: tool_call_identity(
             "hermes." + alias(c["function"]["name"]), c["function"]["arguments"]
@@ -87,9 +89,9 @@ def validate_dispatch(turn, aborted, calls, dispatches):
         if not isinstance(item["input"], dict) or expected.pop(
             item["toolCallId"], None
         ) != tool_call_identity(item["name"], item["input"]):
-            raise ValueError
+            raise Rejected("dispatch_mismatch")
     if expected:
-        raise ValueError
+        raise Rejected("missing_dispatch")
 
 
 class Socket:
@@ -121,6 +123,10 @@ class Socket:
                     self.calls.append(params)
                 else:
                     self.failed = True
+                    if method == "tools/call":
+                        from .hook import safe_name
+
+                        self.failed_tool = safe_name(params.get("name"))
                 reply["error"] = dict(code=-32002, message=ABORT_MESSAGE)
             writer.write((json.dumps(reply) + "\n").encode())
             await writer.drain()
@@ -128,6 +134,41 @@ class Socket:
             self.failed = True
         finally:
             writer.close()
+
+
+class Rejected(ValueError):
+    def __init__(self, reason, tool=None):
+        self.reason = reason
+        self.tool = tool
+        super().__init__(reason)
+
+
+def check_turn(done, turn, sock):
+    if done["id"] != turn["turn"]["id"]:
+        raise Rejected("turn_mismatch")
+    denied = ROOT / "denied"
+    if denied.exists():
+        from .hook import safe_name
+
+        raise Rejected("tool_denied", safe_name(denied.read_text()))
+    if sock.failed:
+        raise Rejected("socket_failed", getattr(sock, "failed_tool", None))
+    if not (ROOT / "pre_llm").exists():
+        raise Rejected("missing_pre_llm")
+
+
+def failure_event(exc):
+    import traceback
+
+    lines = [
+        f.lineno
+        for f in traceback.extract_tb(exc.__traceback__)
+        if f.filename == __file__
+    ]
+    event = dict(error=type(exc).__name__, lines=lines[-8:])
+    if isinstance(exc, Rejected):
+        event.update(reason=exc.reason, tool=exc.tool)
+    return event
 
 
 class Session:
@@ -159,7 +200,7 @@ class Session:
             self.done = p["turn"]
         elif method == "agentSocket/aborted":
             if p.get("message") != ABORT_MESSAGE:
-                raise ValueError
+                raise Rejected("unexpected_abort")
             self.aborted = True
         elif method == "history/entryAdded":
             e = p["entry"]
@@ -194,7 +235,7 @@ class Session:
             capabilities=dict(callbackKinds=[]),
         )
         if hello["serverInfo"]["version"] != VERSION:
-            raise ValueError
+            raise Rejected("server_version")
         await self.rpc("initialized")
         options = dict(
             agent="hermes",
@@ -213,7 +254,7 @@ class Session:
         )
         actual = opened["state"]["session"]["id"]
         if sid and sid != actual:
-            raise ValueError
+            raise Rejected("session_id")
         await self.rpc("session/ready/wait", sessionId=actual, integrations=True)
         config = (await self.rpc("config/effective/read", sessionId=actual))["config"]
         if (
@@ -225,35 +266,29 @@ class Session:
                 and config["models"][req["model"]]["thinking"] != req["thinking"]
             )
         ):
-            raise ValueError
+            raise Rejected("configuration")
         emit(ready=True, **timings)
         turn = await self.rpc(
             "turn/start",
             sessionId=actual,
-            message=[dict(type="text", text=req["prompt"])],
+            message=req["prompt"],
         )
         while self.done is None:
             await self.read()
         stats = (await self.rpc("runtime/read", sessionId=actual))["runtime"]["stats"]
-        if (
-            self.done["id"] != turn["turn"]["id"]
-            or sock.failed
-            or (ROOT / "denied").exists()
-            or not (ROOT / "pre_llm").exists()
-        ):
-            raise ValueError
+        check_turn(self.done, turn, sock)
         answer = result(req, json.loads((ROOT / "post_llm").read_text()))
         calls = answer["tool_calls"]
         validate_dispatch(self.done, self.aborted, calls, sock.calls)
         text = answer["content"] or ""
         if not text.startswith(self.text):
-            raise ValueError
+            raise Rejected("text_mismatch")
         self.delta("content", text[len(self.text) :])
         await self.rpc("session/stop", sessionId=actual)
         finish = "tool_calls" if calls else "stop"
         if self.done.get("stopReason") == "length" or self.done.get("budgetStopReason"):
             if calls:
-                raise ValueError
+                raise Rejected("length_tools")
             finish = "length"
         emit(
             answer=answer,
@@ -274,7 +309,7 @@ def take_credential(req, warm):
 async def main():
     os.umask(0o077)
     if importlib.metadata.version("mistral-vibe") != VERSION:
-        raise ValueError
+        raise Rejected("package_version")
     for directory in (WORK, ROOT / "home", HOME):
         directory.mkdir(mode=0o700)
     path = HOME / "agent.sock"
@@ -380,12 +415,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except Exception as exc:
-        import traceback
-
-        frames = [
-            f.lineno
-            for f in traceback.extract_tb(exc.__traceback__)
-            if f.filename == __file__
-        ]
-        emit(error=type(exc).__name__, lines=frames)
+        emit(**failure_event(exc))
         sys.exit(1)

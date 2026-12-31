@@ -3,6 +3,15 @@
 import json
 from pathlib import Path
 import sys
+import re
+
+
+def safe_name(value):
+    if isinstance(value, str) and re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", value
+    ):
+        return value
+    return "<unidentified>"
 
 
 def guard(root, event):
@@ -11,7 +20,11 @@ def guard(root, event):
     if kind == "pre_tool":
         allowed = {"hermes." + name for name in req["names"]}
         if event.get("tool_name") not in allowed:
-            (root / "denied").touch()
+            try:
+                with (root / "denied").open("x") as marker:
+                    marker.write(safe_name(event.get("tool_name")))
+            except FileExistsError:
+                pass
             return False
         return True
     if kind == "pre_llm" and event.get("model") != req["model"]:

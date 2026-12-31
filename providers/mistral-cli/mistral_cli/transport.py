@@ -23,6 +23,43 @@ from .protocol import request
 LOG = logging.getLogger(__name__)
 
 
+def runner_error(event):
+    from .hook import safe_name
+
+    reason = event.get("reason")
+    messages = {
+        "turn_failed": "turn failed or did not complete",
+        "extra_dispatch": "unexpected tool dispatch without a tool request",
+        "bad_handoff": "tool handoff did not stop at the required turn limit",
+        "dispatch_mismatch": "tool dispatch ID, name or arguments did not match",
+        "missing_dispatch": "missing tool dispatch",
+        "unexpected_abort": "unexpected agent socket abort",
+        "server_version": "unexpected app-server version",
+        "session_id": "resumed session ID mismatch",
+        "configuration": "agent socket, model or reasoning configuration not confirmed",
+        "text_mismatch": "final answer differs from streamed text",
+        "length_tools": "truncated turn with pending tools",
+        "package_version": "unexpected Vibe package version",
+        "turn_mismatch": "completed turn ID does not match the requested turn",
+        "socket_failed": "agent socket protocol or communication failed",
+        "missing_pre_llm": "missing pre-inference confirmation",
+        "tool_denied": "tool denied before execution; not in the advertised Hermes catalogue",
+    }
+    message = messages.get(reason) if isinstance(reason, str) else None
+    if message is None:
+        kind = safe_name(event.get("error"))
+        lines = event.get("lines")
+        locations = (
+            [n for n in lines[:8] if type(n) is int and 0 < n < 100000]
+            if isinstance(lines, list)
+            else []
+        )
+        message = f"{kind} at {locations}"
+    elif reason == "tool_denied" or event.get("tool"):
+        message = f"{safe_name(event.get('tool'))}: {message}"
+    return CLIError("Vibe CLI runner: " + message)
+
+
 class Job:
     def __init__(self, client, req):
         self.client = client
@@ -142,11 +179,9 @@ class Job:
                     refill()
                     refill = None
             elif "error" in event:
-                self.events.put(
-                    CLIError(
-                        "Vibe CLI runner: %s at %s" % (event["error"], event["lines"])
-                    )
-                )
+                error = runner_error(event)
+                LOG.warning("%s", error)
+                self.events.put(error)
             elif "delta" in event and final is None:
                 self.events.put(event)
             elif "answer" in event and final is None:

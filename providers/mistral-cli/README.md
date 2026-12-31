@@ -61,8 +61,16 @@ INFO logs report pool status and checkout, preload, idle and request-to-ready
 milliseconds without messages or credentials. Ready time excludes inference;
 preloading does not cache conversations or guarantee faster model output.
 
+Runner integrity failures identify the failed check. A refused tool reports its
+bounded identifier if available, otherwise `<unidentified>`. No tool arguments
+or peer exception text are included. A denial applies to that attempted dispatch,
+not to tools Hermes has already executed. Retry and fallback remain disabled.
+
 ## Contract and limits
 
+- Flash (`mistral-5-0-flash`) accepts inline base64 images using the shared ACP
+  input rules, including current and earlier user images. No remote URLs or file
+  paths. Other models reject images rather than silently dropping them.
 - Text requests, leading system message, structured history, complete tool batches,
   `auto`/`none` tool choice, streaming text/reasoning and final usage. After a tool
   result the shared version-specific importer resumes the real message history with
