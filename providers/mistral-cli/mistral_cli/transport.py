@@ -226,7 +226,7 @@ class Job:
                 self.client._active.discard(self)
 
 
-def complete(
+def _prepare(
     client,
     *,
     messages,
@@ -293,4 +293,39 @@ def complete(
                 choices=[dict(index=0, message=msg, finish_reason=finish)],
             )
 
-    return responses() if stream else next(responses())
+    return events, responses()
+
+
+def complete(client, **kwargs):
+    _, responses = _prepare(client, **kwargs)
+    return responses if kwargs.get("stream") else next(responses)
+
+
+async def _chunks(job, responses):
+    # Never advance or close a blocking iterator on the event loop. A cancelled
+    # await does not stop its worker, so let it unwind before closing the iterator.
+    try:
+        while True:
+            pending = asyncio.create_task(asyncio.to_thread(next, responses, None))
+            try:
+                chunk = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                job.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                raise
+            if chunk is None:
+                return
+            yield chunk
+    finally:
+        job.cancel()
+        await asyncio.to_thread(responses.close)
+
+
+async def async_complete(client, **kwargs):
+    chunks = _chunks(*_prepare(client, **kwargs))
+    if kwargs.get("stream"):
+        return chunks
+    try:
+        return await anext(chunks)
+    finally:
+        await chunks.aclose()

@@ -19,7 +19,26 @@ def classify(error, **kwargs):
         )
 
 
+class AsyncClient:
+    """Hermes auxiliary adapter; the sync client still owns the running jobs."""
+
+    HERMES_SKIP_TRANSPORT_WRAP = True
+
+    def __init__(self, sync_client):
+        self._sync_client = sync_client
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **kwargs):
+        from .transport import async_complete
+
+        return await async_complete(self._sync_client, **kwargs)
+
+    def close(self):
+        self._sync_client.close()
+
+
 class Client:
+    HERMES_ASYNC_CLIENT = AsyncClient
     HERMES_SKIP_TRANSPORT_WRAP = True
     HERMES_SKIP_ASYNC_WRAP = True
 

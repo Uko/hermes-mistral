@@ -139,8 +139,44 @@ class ImageWire(unittest.TestCase):
             ),
         ):
             response = client.create(messages=rows, model="mistral-5-0-flash")
+
+            # Exercise Hermes's vision resolver and actual awaited completion, not
+            # just the synchronous provider or image serialization.
+            import asyncio
+            from mistral_cli import register
+            from tools.vision_tools import _call_vision_llm
+
+            profile = register()
+            with (
+                patch.object(
+                    type(profile),
+                    "resolve_api_key_secret",
+                    return_value=("synthetic", "test"),
+                ),
+                patch(
+                    "mistral_cli.profile.load_settings", return_value=client.settings
+                ),
+            ):
+                analysis = asyncio.run(
+                    _call_vision_llm(
+                        dict(
+                            task="vision",
+                            provider="mistral-cli",
+                            model="mistral-5-0-flash",
+                            messages=[rows[-1]],
+                            timeout=100,
+                        ),
+                        "empty",
+                    )
+                )
+                self.assertEqual(analysis, "OK")
         self.assertEqual(response.choices[0].message.content, "OK")
         users = [m for m in captured.get(timeout=2)["messages"] if m["role"] == "user"]
+        vision = captured.get(timeout=2)
+        self.assertIn(
+            content("CURRENT_USER")[1]["image_url"]["url"], repr(vision["messages"])
+        )
+        self.assertTrue(captured.empty())
         self.assertEqual(len(users), 2)
         for user, marker in zip(users, ("OLD_USER", "CURRENT_USER")):
             self.assertIn(marker, repr(user))
