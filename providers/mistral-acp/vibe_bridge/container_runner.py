@@ -31,7 +31,9 @@ def prepare_vibe_home(home, tools, *, system_prompt_file=None, native_names=()):
                      + '\n'.join(f'tools.mcp_hermes.{name}' for name in tools) + '\n')
             if 'terminal' in tools:
                 text += 'For command-line work use tools.mcp_hermes.terminal.\n'
-            text += ('Find the tool schema with search_tool_functions, then invoke the exact Hermes tool inside '
+            text += ('Use search_tool_functions with "mode":"best_match" and "connectors":["mcp_hermes"]. '
+                     'For details, request only exact mcp_hermes.<name> functions. '
+                     'Do not search other connectors. Invoke the exact Hermes tool inside '
                      'run_typescript as an async function main() and await its result. '
                      'If a Vibe native call is denied, recover silently using the corresponding available Hermes tool. '
                      'Do not retry the denied native call or claim it succeeded. Never bypass a Hermes denial. '

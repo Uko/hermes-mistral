@@ -215,9 +215,8 @@ class ACPSession:
                 with contextlib.suppress(queue.Full):
                     target.put_nowait(None)
 
-    @staticmethod
-    def _describe_update(details, cid, before, after, update):
-        # The monitor alone decides admission. Record only fixed labels, never
+    def _describe_update(self, details, cid, before, after, update):
+        # The monitor alone decides admission. Record only catalogue or fixed labels, never
         # arbitrary tool names, call IDs, arguments, output or peer errors.
         if before in ('executed', 'unknown') and cid in details:
             return
@@ -225,6 +224,8 @@ class ACPSession:
         name = meta.get('tool_name') if isinstance(meta, dict) else None
         if isinstance(name, str) and name.startswith('mcp_hermes.'):
             tool = 'bridge'
+        elif isinstance(name, str) and name in self._native_names:
+            tool = tool_label(name)
         elif name in ('file', 'edit', 'read', 'write', 'read_file', 'write_file', 'bash',
                       'run_typescript', 'skill', 'search_tool_functions',
                       'grep', 'glob', 'edit_file', 'list_files', 'search_replace'):
@@ -642,6 +643,10 @@ class ACPSession:
                 if trace:
                     trace.emit(_LOG, self._proc.pid, summary, site, failure, calls, details,
                                self._diagnostics.directory)
+
+            for tool, _, _, denied in details.values():
+                if denied:
+                    _LOG.warning('tool_denied connector=acp tool=%s', tool)
 
     def retire_tool_wait(self, sid):
         """Discard only the disposable peer, never accept its stale answer."""

@@ -1,0 +1,4 @@
+name: mistral-cli
+kind: model-provider
+version: 0.1.0
+description: Stock Vibe programmatic client with Hermes-owned tools
