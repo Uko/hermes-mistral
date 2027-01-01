@@ -143,17 +143,71 @@ class Rejected(ValueError):
         super().__init__(reason)
 
 
-def check_turn(done, turn, sock):
+# Guidance only. Never convert native arguments into a Hermes call.
+NATIVE_HINTS = {
+    "file_system.read_file": "read_file",
+    "file_system.write_file": "write_file",
+    "file_system.edit": "patch",
+    "file_system.bash": "terminal",
+}
+
+
+def correction_target(root, req, session, sock, capture):
+    done = session.done
+    calls = capture.get("tool_calls")
+    if (
+        session.aborted
+        or session.text
+        or sock.failed
+        or sock.calls
+        or not sock.ready
+        or done.get("status") != "completed"
+        or done.get("error") is not None
+        or done.get("stopReason") != "limit"
+        or done.get("budgetStopReason")
+        or capture.get("response_text")
+        or not isinstance(calls, list)
+        or len(calls) != 1
+        or not isinstance(calls[0], dict)
+        or (root / "multiple").exists()
+        or not (root / "pre_llm").exists()
+        or not (root / "denied_id").exists()
+    ):
+        return None
+    item = calls[0]
+    name = (root / "denied").read_text()
+    target = NATIVE_HINTS.get(name)
+    cid = item.get("tool_call_id")
+    args = item.get("tool_input")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            return None
+    if (
+        target
+        and req["names"].get(alias(target)) == target
+        and item.get("tool_name") == name
+        and isinstance(args, dict)
+        and isinstance(cid, str)
+        and cid.strip()
+        and cid == json.loads((root / "denied_id").read_text())
+    ):
+        return alias(target)
+    return None
+
+
+def check_turn(done, turn, sock, suffix=""):
     if done["id"] != turn["turn"]["id"]:
         raise Rejected("turn_mismatch")
-    denied = ROOT / "denied"
+    denied = ROOT / ("denied" + suffix)
     if denied.exists():
         from .hook import safe_name
 
         raise Rejected("tool_denied", safe_name(denied.read_text()))
     if sock.failed:
         raise Rejected("socket_failed", getattr(sock, "failed_tool", None))
-    if not (ROOT / "pre_llm").exists():
+    if not (ROOT / ("pre_llm" + suffix)).exists():
         raise Rejected("missing_pre_llm")
 
 
@@ -276,8 +330,45 @@ class Session:
         while self.done is None:
             await self.read()
         stats = (await self.rpc("runtime/read", sessionId=actual))["runtime"]["stats"]
-        check_turn(self.done, turn, sock)
-        answer = result(req, json.loads((ROOT / "post_llm").read_text()))
+        suffix = ""
+        try:
+            check_turn(self.done, turn, sock)
+        except Rejected as exc:
+            if exc.reason != "tool_denied" or not (ROOT / "post_llm").exists():
+                raise
+            target = correction_target(
+                ROOT, req, self, sock, json.loads((ROOT / "post_llm").read_text())
+            )
+            if not target:
+                raise
+            emit(correction=exc.tool)
+            if sys.stdin.buffer.readline() != b"yes\n":
+                raise
+            # A new one-inference turn in the same session retains the denial
+            # and all prior results. Do not reset socket or cancellation state.
+            previous = self.done["id"]
+            self.done = None
+            suffix = "2"
+            (ROOT / "correcting").touch(exist_ok=False)
+            turn = await self.rpc(
+                "turn/start",
+                sessionId=actual,
+                message=[
+                    dict(
+                        type="text",
+                        text=f"Native tool denied before execution. Use {target} directly if still needed, or answer. Do not repeat completed work.",
+                    )
+                ],
+            )
+            while self.done is None:
+                await self.read()
+            stats = (await self.rpc("runtime/read", sessionId=actual))["runtime"][
+                "stats"
+            ]
+            check_turn(self.done, turn, sock, suffix)
+            if previous == self.done["id"]:
+                raise Rejected("turn_mismatch")
+        answer = result(req, json.loads((ROOT / ("post_llm" + suffix)).read_text()))
         calls = answer["tool_calls"]
         validate_dispatch(self.done, self.aborted, calls, sock.calls)
         text = answer["content"] or ""
@@ -354,7 +445,7 @@ async def main():
             preload_ms=round((ready - started) * 1000),
             idle_ms=round((time.monotonic() - ready) * 1000),
         )
-    req = json.load(sys.stdin)
+    req = json.loads(sys.stdin.buffer.readline())
     credential = take_credential(req, warm)
     configure(req)
     sid = None

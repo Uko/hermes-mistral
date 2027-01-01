@@ -58,6 +58,24 @@ class Capture(BaseHTTPRequestHandler):
                 usage=dict(prompt_tokens=10, completion_tokens=1, total_tokens=11),
             ),
         ]
+        if "tools" in request and getattr(self.server, "batches", None):
+            batch = self.server.batches.pop(0)
+            if batch:
+                calls = [
+                    dict(
+                        index=i,
+                        id="abc123x" + str(self.server.requests.qsize()) + str(i),
+                        type="function",
+                        function=dict(
+                            name=name, arguments=json.dumps(dict(path="test.txt"))
+                        ),
+                    )
+                    for i, name in enumerate(batch)
+                ]
+                events[0]["choices"][0]["delta"] = dict(
+                    role="assistant", tool_calls=calls
+                )
+                events[1]["choices"][0]["finish_reason"] = "tool_calls"
         data = (
             "".join("data: " + json.dumps(e) + "\n\n" for e in events)
             + "data: [DONE]\n\n"
@@ -95,7 +113,7 @@ class RoutingWire(unittest.TestCase):
         path.write_text(text.replace(old, new))
         return dest
 
-    def test_cli(self):
+    def setup_cli(self):
         dest = self.fixture(
             transport, "runner.py", 'provider="mistral"', 'provider="fixture"'
         )
@@ -114,6 +132,67 @@ class RoutingWire(unittest.TestCase):
         self.enterContext(
             patch.object(transport, "__file__", str(dest / "transport.py"))
         )
+
+    def test_correction(self):
+        from agent.iteration_budget import IterationBudget
+        from agent.subagent_lifecycle import bind_subagent_parent
+        from types import SimpleNamespace
+        from mistral_cli import CLIError
+
+        self.setup_cli()
+        native = "read_file"
+        direct = "hermes_read_file"
+
+        def invoke(mode):
+            owner = SimpleNamespace(
+                provider="mistral-cli",
+                iteration_budget=IterationBudget(2),
+                _api_call_count=1,
+                max_iterations=3,
+                _interrupt_requested=False,
+            )
+            before = self.server.requests.qsize()
+            self.server.batches = [[native], [direct if mode == "cold" else native]]
+            with (
+                bind_subagent_parent(owner),
+                self.assertLogs(transport.LOG, level="INFO") as logs,
+            ):
+
+                def call():
+                    return Client("synthetic", self.settings).create(
+                        messages=ROWS,
+                        model=MODEL,
+                        tools=[
+                            dict(
+                                type="function",
+                                function=dict(
+                                    name=native, description="read", parameters=SCHEMA
+                                ),
+                            )
+                        ],
+                    )
+
+                if mode == "cold":
+                    reply = call()
+                    self.assertEqual(reply.usage.prompt_tokens, 20)
+                    self.assertEqual(
+                        [c.function.name for c in reply.choices[0].message.tool_calls],
+                        [native],
+                    )
+                else:
+                    with self.assertRaisesRegex(CLIError, "file_system.read_file"):
+                        call()
+            self.assertIn("CLI pool=" + mode, str(logs.output))
+            self.assertEqual(owner.iteration_budget.used, 1)
+            self.assertEqual(self.server.requests.qsize() - before, 2)
+            messages = self.server.requests.queue[-1]["messages"]
+            self.assertIn("hermes_read_file", str(messages[-1]))
+            self.assertEqual(sum(m["role"] == "tool" for m in messages), 1)
+
+        self.check_requests("CLI", invoke, correction=True)
+
+    def test_cli(self):
+        self.setup_cli()
 
         def invoke(mode):
             with self.assertLogs(transport.LOG, level="INFO") as logs:
@@ -175,7 +254,7 @@ class RoutingWire(unittest.TestCase):
 
         self.check_requests("ACP", invoke)
 
-    def check_requests(self, backend, invoke):
+    def check_requests(self, backend, invoke, correction=False):
         prefix = "MISTRAL_" + backend + "_"
         self.enterContext(
             patch.dict(
@@ -201,6 +280,8 @@ class RoutingWire(unittest.TestCase):
             self.fail("standby not ready")
         with patch.object(warm_pool, "replenish", return_value=None):
             invoke("warm")
+        if correction:
+            return
         self.assertEqual(self.server.requests.qsize(), 2)
         for mode in ("cold", "warm"):
             with self.subTest(mode=mode):

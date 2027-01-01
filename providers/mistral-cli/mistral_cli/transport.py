@@ -77,6 +77,32 @@ class Job:
         self.name = "mistral-cli-" + uuid.uuid4().hex
         self.thread = threading.Thread(target=self.run, daemon=True)
 
+        # Capture the turn owner before switching to the transport thread.
+        self.owner = None
+        self.budget = None
+        if req.get("names"):
+            try:
+                from agent.subagent_lifecycle import get_active_subagent_parent
+            except ImportError:
+                return
+            self.owner = get_active_subagent_parent()
+            self.budget = getattr(self.owner, "iteration_budget", None)
+
+    def authorize(self):
+        agent, self.owner = self.owner, None
+        budget = getattr(agent, "iteration_budget", None)
+        return bool(
+            budget is not None
+            and budget is self.budget
+            and not self.cancelled.is_set()
+            and getattr(agent, "provider", None) == "mistral-cli"
+            and not getattr(agent, "_interrupt_requested", True)
+            and not getattr(agent, "_budget_grace_call", False)
+            and getattr(agent, "_api_call_count", 0)
+            < getattr(agent, "max_iterations", 0)
+            and budget.consume()
+        )
+
     def cancel(self):
         self.cancelled.set()
 
@@ -168,9 +194,9 @@ class Job:
 
     async def exchange(self, proc, warm, refill):
         frame = dict(self.req, credential=self.client._key) if warm else self.req
-        proc.stdin.write(json.dumps(frame).encode())
+        proc.stdin.write(json.dumps(frame).encode() + b"\n")
         await proc.stdin.drain()
-        proc.stdin.close()
+        corrected = False
         final = None
         while line := await asyncio.wait_for(
             proc.stdout.readline(), TurnTimeouts().model_idle
@@ -186,12 +212,27 @@ class Job:
                 if refill is not None:
                     refill()
                     refill = None
+            elif "correction" in event and final is None and not corrected:
+                from .hook import safe_name
+
+                corrected = self.authorize()
+                LOG.info(
+                    "CLI native denial tool=%s correction_granted=%s",
+                    safe_name(event["correction"]),
+                    corrected,
+                )
+                proc.stdin.write(b"yes\n" if corrected else b"no\n")
+                await proc.stdin.drain()
+                proc.stdin.close()
             elif "error" in event:
                 error = runner_error(event)
                 if event.get("reason") == "tool_denied":
                     from .hook import safe_name
 
-                    LOG.warning("tool_denied connector=cli tool=%s", safe_name(event.get("tool")))
+                    LOG.warning(
+                        "tool_denied connector=cli tool=%s",
+                        safe_name(event.get("tool")),
+                    )
                 else:
                     LOG.warning("%s", error)
                 self.events.put(error)
@@ -203,6 +244,8 @@ class Job:
                 raise ValueError
         if await proc.wait() or final is None:
             raise CLIError("Vibe CLI failed")
+        if corrected:
+            LOG.info("CLI correction completed finish=%s", final["finish"])
         self.events.put(final)
 
     def __iter__(self):

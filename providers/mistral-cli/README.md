@@ -8,6 +8,15 @@ It advertises the request's functions on an experimental agent socket; that sock
 Strict hooks restrict model selection, additional inference and native tool use.
 There is no MCP server, automatic replay or alternate inference route.
 
+After a single confirmed native denial before execution, the bridge may start
+one corrective turn in the same session. The hook and model call must agree on
+name and ID, a matching Hermes tool must be advertised, and no output text,
+abort, failed socket or dispatch may have occurred. The bridge provides a name
+hint, never a converted call. A second denial stops. Both turns use `maxTurns=1`
+and share the original deadline. The extra inference requires an active CLI
+turn and consumes one Hermes iteration; successful usage is cumulative.
+Provider fallback remains entirely with Hermes.
+
 ## Install from source
 
 Use the [ACP runtime prerequisites](../mistral-acp/README.md#prerequisites-and-setup)
@@ -64,7 +73,7 @@ preloading does not cache conversations or guarantee faster model output.
 Runner integrity failures identify the failed check. A refused tool reports its
 bounded identifier if available, otherwise `<unidentified>`. No tool arguments
 or peer exception text are included. A denial applies to that attempted dispatch,
-not to tools Hermes has already executed. Retry and fallback remain disabled.
+not to tools Hermes has already executed. A terminal CLI error still requests neither retry nor fallback.
 
 ## Contract and limits
 
