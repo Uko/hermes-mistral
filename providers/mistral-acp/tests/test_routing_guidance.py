@@ -18,6 +18,19 @@ class RoutingGuidanceTests(unittest.TestCase):
             prepare_vibe_home(home,tools,system_prompt_file=identity)
             return (home/'prompts/hermes.md').read_text(encoding='utf-8')
 
+    def test_scoped_discovery(self):
+        text=self.prompt(['hermes_read_file'])
+        self.assertIn('"connectors":["mcp_hermes"]',text)
+        self.assertIn('best_match',text)
+        self.assertIn('details',text)
+
+    def test_no_vibe_attribution(self):
+        import tomllib
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            prepare_vibe_home(home,[])
+            self.assertIs(tomllib.loads((home/'config.toml').read_text()).get('include_commit_signature'),False)
+
     def test_lists_available_hermes_tools_without_native_mapping(self):
         text=self.prompt(['hermes_read_file','write_file','patch','terminal','search_files','web_extract','web_search','skill_view'])
         self.assertTrue(text.startswith('Original system identity'))

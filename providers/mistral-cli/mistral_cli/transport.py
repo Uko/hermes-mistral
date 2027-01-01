@@ -180,7 +180,12 @@ class Job:
                     refill = None
             elif "error" in event:
                 error = runner_error(event)
-                LOG.warning("%s", error)
+                if event.get("reason") == "tool_denied":
+                    from .hook import safe_name
+
+                    LOG.warning("tool_denied connector=cli tool=%s", safe_name(event.get("tool")))
+                else:
+                    LOG.warning("%s", error)
                 self.events.put(error)
             elif "delta" in event and final is None:
                 self.events.put(event)

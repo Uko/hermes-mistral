@@ -10,6 +10,22 @@ from mistral_cli.profile import classify
 
 
 class Diagnostics(unittest.TestCase):
+    def test_direct_hermes_routing(self):
+        from mistral_cli.protocol import request
+
+        rows = [dict(role="system", content="IDENTITY"), dict(role="user", content="hi")]
+        tools = [dict(type="function", function=dict(name="read_file"))]
+        for choice in ("auto", "none"):
+            req = request(rows, "m", tools, choice, None)
+            self.assertTrue(req["system"].startswith("IDENTITY"))
+            self.assertIn("Do not use Vibe native tools", req["system"])
+            if choice == "auto":
+                self.assertIn("hermes_read_file", req["system"])
+                self.assertIn("directly", req["system"])
+            else:
+                self.assertIn("Do not call any tools", req["system"])
+                self.assertNotIn("hermes_read_file", req["system"])
+
     def test_host_receives_denial(self):
         import asyncio
         from unittest.mock import AsyncMock, Mock
@@ -47,6 +63,7 @@ class Diagnostics(unittest.TestCase):
                 )
                 if stream:
                     list(response)
+            self.assertEqual(str(logs.output).count("tool_denied connector=cli tool=self.sleep"), 1)
             verdict = classify(caught.exception)
             self.assertIn("self.sleep", verdict["error_context"]["display_message"])
             self.assertNotIn("PRIVATE", str(logs.output))

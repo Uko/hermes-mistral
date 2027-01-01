@@ -17,6 +17,22 @@ for line in sys.stdin:
 '''
 
 class ACPSessionTests(unittest.TestCase):
+    def test_denial_log_keeps_opening_identity_once(self):
+        import json
+        events = [dict(sessionUpdate='tool_call', toolCallId='a', status='pending',
+                       _meta=dict(tool_name='file_system.read_file'), rawInput='PRIVATE'),
+                  dict(sessionUpdate='tool_call_update', toolCallId='a', status='failed',
+                       rawOutput={'error': {'code': 'tool_denied', 'message': 'PRIVATE'}}),
+                  dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='ok'))]
+        with ACPSession([sys.executable, '-u', '-c', EVENT_PEER, json.dumps(events)],
+                        native_names=['file_system.read_file']) as peer:
+            with self.assertLogs('vibe_bridge.acp_session', level='WARNING') as logs:
+                self.assertEqual(peer.prompt('s', 'hi', timeout=3), ('ok', 'end_turn'))
+        messages = [line for line in logs.output if 'tool_denied connector=' in line]
+        self.assertEqual(len(messages), 1)
+        self.assertIn('connector=acp tool=file_system.read_file', messages[0])
+        self.assertNotIn('PRIVATE', str(logs.output))
+
     def test_bare_bridge_lookup(self):
         import json
         from unittest.mock import patch

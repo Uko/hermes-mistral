@@ -41,6 +41,7 @@ def checked_policy(version: str, *, bridge_tools=(), native_names=(), for_execut
         'enable_subagents': False,
         'enable_background_processes': False,
         'enable_connectors': False,
+        'include_commit_signature': False,
         # Keep session creation and the imported plugin lock on the same
         # reviewed defaults, independent of upstream experiment rollouts.
         'experimental_target_runtime': False,

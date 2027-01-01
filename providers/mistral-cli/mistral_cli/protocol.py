@@ -78,11 +78,17 @@ def request(messages, model, tools, choice, effort):
         for call in row.get("tool_calls", []):
             fn = call["function"]
             fn["name"] = alias(fn["name"])
+    routing = "Do not use Vibe native tools, search_tool_functions or run_typescript. "
+    if names:
+        routing += "Call only these Hermes tools directly, using their exact names: "
+        routing += ", ".join(names)
+    else:
+        routing += "Do not call any tools."
     return dict(
         recovered=[
             tool_call_identity(name, args) for _, name, args in ctx.recovered_tool_calls
         ],
-        system=ctx.system,
+        system=ctx.system + "\n\nHermes tool routing: " + routing,
         history=ctx.history,
         prompt=prompt,
         images=images,
