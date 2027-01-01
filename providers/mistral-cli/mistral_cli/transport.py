@@ -28,6 +28,14 @@ def runner_error(event):
 
     reason = event.get("reason")
     messages = {
+        "empty_response": "empty response: Vibe returned neither text nor tool calls",
+        "invalid_call": "malformed tool call: expected an object",
+        "undeclared_tool": "tool was not advertised by Hermes",
+        "invalid_call_id": "missing or invalid tool call ID",
+        "duplicate_call_id": "duplicate tool call ID in this response",
+        "invalid_arguments_json": "tool arguments contain invalid JSON",
+        "invalid_arguments_type": "tool arguments must be a JSON object",
+        "repeated_operation": "operation already completed; stopped to prevent a repeat",
         "turn_failed": "turn failed or did not complete",
         "extra_dispatch": "unexpected tool dispatch without a tool request",
         "bad_handoff": "tool handoff did not stop at the required turn limit",

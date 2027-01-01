@@ -11,7 +11,7 @@ import signal
 from vibe_bridge.fixed_relay import LocalRelay
 from vibe_bridge.policy import checked_policy
 from vibe_bridge.tool_identity import tool_call_identity
-from .protocol import alias, result
+from .protocol import ResultRejected, alias, result
 
 ROOT = Path("/tmp")
 HOME = ROOT / "vibe"
@@ -166,7 +166,7 @@ def failure_event(exc):
         if f.filename == __file__
     ]
     event = dict(error=type(exc).__name__, lines=lines[-8:])
-    if isinstance(exc, Rejected):
+    if isinstance(exc, (Rejected, ResultRejected)):
         event.update(reason=exc.reason, tool=exc.tool)
     return event
 

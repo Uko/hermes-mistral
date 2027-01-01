@@ -6,6 +6,16 @@ import re
 from vibe_bridge.context_handoff import prepare_context, image_content_blocks
 from vibe_bridge.tool_identity import tool_call_identity
 from . import CLIError
+from .hook import safe_name
+
+
+class ResultRejected(CLIError):
+    """Only fixed reason codes and sanitized names cross the runner boundary."""
+
+    def __init__(self, reason, tool=None):
+        self.reason = reason
+        self.tool = None if reason == "empty_response" else safe_name(tool)
+        super().__init__(reason)
 
 
 def alias(name):
@@ -103,21 +113,27 @@ def result(req, capture):
     recovered = {tuple(identity) for identity in req["recovered"]}
     calls, ids = [], set()
     for item in capture.get("tool_calls") or []:
+        if not isinstance(item, dict):
+            raise ResultRejected("invalid_call")
         cid = item.get("tool_call_id")
-        name = req["names"].get(item.get("tool_name"))
+        wire_name = item.get("tool_name")
+        name = req["names"].get(wire_name) if isinstance(wire_name, str) else None
+        if not name:
+            raise ResultRejected("undeclared_tool", wire_name)
+        if not isinstance(cid, str) or not cid:
+            raise ResultRejected("invalid_call_id", name)
+        if cid in ids:
+            raise ResultRejected("duplicate_call_id", name)
         args = item.get("tool_input")
         if isinstance(args, str):
-            args = json.loads(args)
-        if (
-            not name
-            or not isinstance(cid, str)
-            or not cid
-            or cid in ids
-            or not isinstance(args, dict)
-        ):
-            raise CLIError("Invalid or undeclared Vibe tool call")
+            try:
+                args = json.loads(args)
+            except (ValueError, RecursionError):
+                raise ResultRejected("invalid_arguments_json", name) from None
+        if not isinstance(args, dict):
+            raise ResultRejected("invalid_arguments_type", name)
         if tool_call_identity(name, args) in recovered:
-            raise CLIError("Repeated completed tool operation")
+            raise ResultRejected("repeated_operation", name)
         ids.add(cid)
         calls.append(
             dict(
@@ -128,5 +144,5 @@ def result(req, capture):
         )
     text = capture.get("response_text") or ""
     if not calls and not text.strip():
-        raise CLIError("Empty Vibe response")
+        raise ResultRejected("empty_response")
     return dict(content=text or None, tool_calls=calls or None)

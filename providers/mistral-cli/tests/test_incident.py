@@ -10,10 +10,81 @@ from mistral_cli.profile import classify
 
 
 class Diagnostics(unittest.TestCase):
+    def test_result_diagnostics_cross_runner_boundary(self):
+        from mistral_cli.protocol import result
+        from vibe_bridge.tool_identity import tool_call_identity
+
+        args = {"path": "PRIVATE"}
+        req = dict(
+            names={"hermes_read_file": "read_file"},
+            recovered=[tool_call_identity("read_file", args)],
+        )
+        call = dict(
+            tool_name="hermes_read_file", tool_input={}, tool_call_id="PRIVATE_ID"
+        )
+        cases = [
+            ([], "empty_response", None, "empty response"),
+            (
+                [dict(call, tool_name="other.lookup")],
+                "undeclared_tool",
+                "other.lookup",
+                "not advertised",
+            ),
+            (
+                [dict(call, tool_name="bad\nPRIVATE")],
+                "undeclared_tool",
+                "<unidentified>",
+                "not advertised",
+            ),
+            (
+                [dict(call, tool_call_id=None)],
+                "invalid_call_id",
+                "read_file",
+                "invalid tool call ID",
+            ),
+            ([call, call], "duplicate_call_id", "read_file", "duplicate tool call ID"),
+            (
+                [dict(call, tool_input="{PRIVATE")],
+                "invalid_arguments_json",
+                "read_file",
+                "invalid JSON",
+            ),
+            (
+                [dict(call, tool_input="[1]")],
+                "invalid_arguments_type",
+                "read_file",
+                "JSON object",
+            ),
+            (
+                [dict(call, tool_input=args)],
+                "repeated_operation",
+                "read_file",
+                "already completed",
+            ),
+            (["PRIVATE"], "invalid_call", "<unidentified>", "malformed tool call"),
+        ]
+        for calls, reason, name, detail in cases:
+            with self.subTest(reason=reason, name=name):
+                with self.assertRaises(CLIError) as caught:
+                    result(req, dict(tool_calls=calls, response_text=" "))
+                event = json.loads(json.dumps(runner.failure_event(caught.exception)))
+                self.assertEqual(event.get("reason"), reason)
+                self.assertEqual(event.get("tool"), name)
+                verdict = classify(transport.runner_error(event))
+                message = verdict["error_context"]["display_message"]
+                self.assertIn(detail, message)
+                if name:
+                    self.assertIn(name + ":", message)
+                self.assertNotIn("PRIVATE", str((event, message)))
+                self.assertFalse(verdict["retryable"] or verdict["should_fallback"])
+
     def test_direct_hermes_routing(self):
         from mistral_cli.protocol import request
 
-        rows = [dict(role="system", content="IDENTITY"), dict(role="user", content="hi")]
+        rows = [
+            dict(role="system", content="IDENTITY"),
+            dict(role="user", content="hi"),
+        ]
         tools = [dict(type="function", function=dict(name="read_file"))]
         for choice in ("auto", "none"):
             req = request(rows, "m", tools, choice, None)
@@ -63,7 +134,9 @@ class Diagnostics(unittest.TestCase):
                 )
                 if stream:
                     list(response)
-            self.assertEqual(str(logs.output).count("tool_denied connector=cli tool=self.sleep"), 1)
+            self.assertEqual(
+                str(logs.output).count("tool_denied connector=cli tool=self.sleep"), 1
+            )
             verdict = classify(caught.exception)
             self.assertIn("self.sleep", verdict["error_context"]["display_message"])
             self.assertNotIn("PRIVATE", str(logs.output))
